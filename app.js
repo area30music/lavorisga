@@ -9,7 +9,7 @@ const firebaseConfig = {
 };
 
 // Numero di versione: lo aumento io a ogni consegna. Si vede in Impostazioni Generali.
-const APP_VERSION = 4;
+const APP_VERSION = 5;
 const APP_VERSION_DATE = "28/12/2026";
 
 // ==========================================
@@ -4960,7 +4960,7 @@ async function generateAndPrintLabels() {
 const LABEL_FONT_MAX = 11.5;
 const LABEL_FONT_MIN = 9;
 const LABEL_FONT_EMERGENCY = 6;
-const LABEL_SENDER_HTML = "<strong style='font-size: 13px;'>Studio Grafico Associato SNC</strong><br>Via Mario Groppo 4 - 12048 Sommariva del Bosco (CN)<br>Tel: 0172 560087 - info@studiograficoassociato.com<br>www.studiograficoassociato.com";
+const LABEL_SENDER_HTML = "<strong style='font-size: 13px;'>Studio Grafico Associato S.N.C.</strong><br>Via Mario Groppo 4 - 12048 Sommariva del Bosco (CN)<br>Tel: 0172 560087 - info@studiograficoassociato.com<br>www.studiograficoassociato.com";
 const LABEL_CSS = `
       @page { size: 148mm 105mm; margin: 0; }
       body, html { margin: 0; padding: 0; width: 148mm; background: #fff; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
