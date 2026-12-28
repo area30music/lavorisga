@@ -9,8 +9,8 @@ const firebaseConfig = {
 };
 
 // Numero di versione: lo aumento io a ogni consegna. Si vede in Impostazioni Generali.
-const APP_VERSION = 3;
-const APP_VERSION_DATE = "03/11/2026";
+const APP_VERSION = 4;
+const APP_VERSION_DATE = "28/12/2026";
 
 // ==========================================
 // CHIAVE IMGBB (FOTO 4K)
@@ -4928,107 +4928,16 @@ async function generateAndPrintLabels() {
   
   playSound('success');
   
-  let labelsHtml = '';
-  const senderText = "<strong style='font-size: 11px;'>Studio Grafico Associato di Gastaldi Antonio Francesco</strong><br>Via Mario Groppo 4 - 12048 Sommariva del Bosco (CN)<br>Tel: 0172 560087 - info@studiograficoassociato.com<br>www.studiograficoassociato.com";
-  let logoHtml = sharedCompanyLogo ? `<img src="${sharedCompanyLogo}" class="print-logo">` : `<div class="logo-area">SGA</div><div class="logo-sub">STUDIO GRAFICO ASSOCIATO</div>`;
-
-  let orderRefHtml = "";
-  if (card.orderRef && card.orderRef.trim() !== "") {
-    orderRefHtml = `
-      <div style="margin-top: 8px; font-size: 11.5px; font-weight: bold; border-top: 1px dashed #888; padding-top: 4px;">
-        Rif. Ordine: <span style="font-weight: normal;">${esc(card.orderRef)}</span>
-      </div>
-    `;
-  }
-
-  packageNumbers.forEach((pkgNum, idx) => {
-    const currentPkgIndex = idx + 1;
-    const articlesInPkg = packages[pkgNum];
-    
-    const articlesListHtml = articlesInPkg.map(a => `
-      <tr>
-        <td style="width: 45px; font-weight: bold; text-align: center; vertical-align: top; padding-top: 5px;">${a.qty}x</td>
-        <td style="width: 75px; vertical-align: top; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; padding-top: 5px;">${esc(a.code)}</td>
-        <td style="vertical-align: top; padding-bottom: 5px; padding-top: 5px;">${esc(a.desc)}</td>
-      </tr>`).join('');
-      
-    const notesBoxHtml = labelNotes ? `
-        <div class="box notes-box" style="margin-top: 2mm; flex-shrink: 0; min-height: 10mm; max-height: 16mm;">
-          <div class="box-header" style="background: #555; padding: 2px 6px;">NOTE / RIFERIMENTI:</div>
-          <div class="box-body" style="font-size: 11px; padding: 4px 6px; line-height: 1.2;">
-            ${labelNotes.replace(/\n/g, '<br>')}
-          </div>
-        </div>
-    ` : '';
-    
-    labelsHtml += `
-      <div class="label-page">
-        <div class="top-row">
-          <div class="logo-box">${logoHtml}</div>
-          <div class="sender-info">${senderText}</div>
-          <div class="qr-code"><img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=https://www.studiograficoassociato.com" alt="QR Code" style="width: 100%; height: 100%; object-fit: contain;"></div>
-        </div>
-        <div class="middle-row">
-          <div class="box dest-box">
-            <div class="box-header">DESTINATARIO:</div>
-            <div class="box-body" style="font-size: 16px; font-weight: bold; padding-top: 6px;">
-              ${esc(card.client || 'Cliente N/D')}<br><span style="font-weight: normal; font-size: 12px;">${card.referent ? 'Rif: ' + esc(card.referent) : ''}</span>
-            </div>
-          </div>
-          <div class="collo-box">Collo ${currentPkgIndex} di ${totalPackages}</div>
-        </div>
-        <div class="box content-box" style="flex: 1; display: flex; flex-direction: column;">
-          <div class="box-header">CONTENUTO DEL COLLO:</div>
-          <div class="box-body" style="padding: 4px; flex: 1; overflow: hidden; display: flex; flex-direction: column;">
-            <table class="content-table" style="flex: 1; margin-bottom: auto;">
-              <thead><tr><th style="width: 45px; text-align: center;">Q.T&Agrave;</th><th style="width: 75px;">CODICE</th><th>DESCRIZIONE MATERIALE</th></tr></thead>
-              <tbody>${articlesListHtml}</tbody>
-            </table>
-            ${orderRefHtml}
-          </div>
-        </div>
-        ${notesBoxHtml}
-      </div>
-    `;
+  const result = await buildLabelsDocument({
+    title: 'Etichette_' + card.title,
+    client: card.client || 'Cliente N/D',
+    referent: card.referent,
+    orderRef: card.orderRef,
+    notes: labelNotes,
+    packages: packageNumbers.map(n => packages[n])
   });
 
-  const fullHtml = `<!DOCTYPE html>
-  <html>
-  <head>
-    <title>Etichette_${esc(card.title)}</title>
-    <style>
-      @page { size: 148mm 105mm; margin: 0; }
-      body, html { margin: 0; padding: 0; width: 148mm; background: #fff; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .label-page { width: 148mm; height: 105mm; padding: 5mm; box-sizing: border-box; display: flex; flex-direction: column; page-break-after: always; break-after: page; background: #fff; overflow: hidden; position: relative; }
-      .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3.5mm; padding-bottom: 2.5mm; border-bottom: 2px solid #333; }
-      .logo-box { width: 38mm; display: flex; flex-direction: column; justify-content: center; }
-      .print-logo { max-height: 15mm; max-width: 100%; object-fit: contain; filter: brightness(0); object-position: left center; }
-      .logo-area { font-weight: 900; font-size: 32px; line-height: 0.9; letter-spacing: -2px; color: #000; display: flex; align-items: center; }
-      .logo-sub { font-size: 9px; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase; margin-top: 1px;}
-      .sender-info { flex: 1; text-align: center; font-size: 9.5px; line-height: 1.35; color: #000; padding: 0 3mm; }
-      .qr-code { width: 18mm; height: 18mm; border: 1.5px solid #333; padding: 1px; border-radius: 4px; flex-shrink: 0;}
-      .box { border: 2px solid #333; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column;}
-      .box-header { background: #555; color: #fff; font-weight: bold; font-size: 11px; padding: 3px 8px; text-transform: uppercase; letter-spacing: 0.5px;}
-      .box-body { background: #EBE8D8; padding: 6px 8px; font-size: 12px; line-height: 1.25; color: #000; flex: 1; }
-      .middle-row { display: flex; gap: 3mm; height: 19mm; margin-bottom: 3mm;}
-      .dest-box { flex: 1; }
-      .dest-box .box-header { background: #444; }
-      .collo-box { width: 42mm; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: bold; background: #EBE8D8; border: 2px solid #333; border-radius: 6px; color: #000;}
-      .content-box { flex: 1; }
-      .content-box .box-header { background: #fff; color: #000; border-bottom: 2px solid #333;}
-      .content-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
-      .content-table tr { page-break-inside: avoid; height: auto !important; }
-      .content-table th { background: #D9D9D9; border-bottom: 2px solid #888; text-align: left; padding: 3px 4px; font-size: 10.5px; font-weight: bold;}
-      .content-table td { padding: 3px 4px; border-bottom: 1px solid #ddd; background: #EBE8D8; font-size: 11.5px;}
-      .content-table tr:nth-child(even) td { background: #E1DECD; }
-    </style>
-  </head>
-  <body>
-    ${labelsHtml}
-  </body>
-  </html>`;
-
-  const blob = new Blob([fullHtml], { type: 'text/html' });
+  const blob = new Blob([result.html], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -5038,14 +4947,222 @@ async function generateAndPrintLabels() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
   
-  showToast("File etichetta generato! (148x105mm)");
+  showToast(labelsResultMessage(result, "File etichetta generato! (148x105mm)"));
   closeModal('labelPrintModal');
+}
+
+// ============================================
+// COSTRUZIONE ETICHETTE COLLI (comune a etichetta da commessa ed etichetta libera)
+// Se il contenuto non ci sta: prima riduce il carattere fino a LABEL_FONT_MIN, poi stringe intestazione
+// e margini (.compact), infine divide il collo su piu' etichette con lo stesso numero di collo:
+// rif. ordine su tutte, note solo sulla prima.
+// ============================================
+const LABEL_FONT_MAX = 11.5;
+const LABEL_FONT_MIN = 9;
+const LABEL_FONT_EMERGENCY = 6;
+const LABEL_SENDER_HTML = "<strong style='font-size: 13px;'>Studio Grafico Associato SNC</strong><br>Via Mario Groppo 4 - 12048 Sommariva del Bosco (CN)<br>Tel: 0172 560087 - info@studiograficoassociato.com<br>www.studiograficoassociato.com";
+const LABEL_CSS = `
+      @page { size: 148mm 105mm; margin: 0; }
+      body, html { margin: 0; padding: 0; width: 148mm; background: #fff; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+      .label-page { width: 148mm; height: 105mm; padding: 5mm; box-sizing: border-box; display: flex; flex-direction: column; page-break-after: always; break-after: page; background: #fff; overflow: hidden; position: relative; }
+      .top-row { display: flex; justify-content: space-between; align-items: center; flex-shrink: 0; margin-bottom: 3.5mm; padding-bottom: 2.5mm; border-bottom: 2px solid #333; }
+      .logo-box { width: 38mm; display: flex; flex-direction: column; justify-content: center; }
+      .print-logo { max-height: 15mm; max-width: 100%; object-fit: contain; filter: brightness(0); object-position: left center; }
+      .logo-area { font-weight: 900; font-size: 32px; line-height: 0.9; letter-spacing: -2px; color: #000; display: flex; align-items: center; }
+      .logo-sub { font-size: 9px; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase; margin-top: 1px;}
+      .sender-info { flex: 1; text-align: center; font-size: 9.5px; line-height: 1.35; color: #000; padding: 0 3mm; }
+      .qr-code { width: 18mm; height: 18mm; border: 1.5px solid #333; padding: 1px; border-radius: 4px; flex-shrink: 0;}
+      .box { border: 2px solid #333; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column;}
+      .box-header { background: #555; color: #fff; font-weight: bold; font-size: 11px; padding: 3px 8px; text-transform: uppercase; letter-spacing: 0.5px; flex-shrink: 0;}
+      .box-body { background: #EBE8D8; padding: 6px 8px; font-size: 12px; line-height: 1.25; color: #000; flex: 1; overflow-wrap: anywhere; }
+      .middle-row { display: flex; gap: 3mm; height: 19mm; flex-shrink: 0; margin-bottom: 3mm;}
+      .dest-box { flex: 1; min-width: 0; }
+      .dest-box .box-header { background: #444; }
+      .dest-box .box-body { font-weight: bold; min-height: 0; overflow: hidden; }
+      .dest-ref { font-weight: normal; font-size: 0.75em; }
+      .collo-box { width: 42mm; display: flex; flex-direction: column; align-items: center; justify-content: center; font-size: 18px; font-weight: bold; background: #EBE8D8; border: 2px solid #333; border-radius: 6px; color: #000;}
+      .collo-part { font-size: 11px; font-weight: normal; margin-top: 2px; }
+      .content-box { flex: 1; min-height: 0; }
+      .content-box .box-header { background: #fff; color: #000; border-bottom: 2px solid #333;}
+      .content-box .box-body { padding: 4px; min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+      .content-table { width: 100%; border-collapse: collapse; table-layout: fixed; margin-bottom: auto; flex-shrink: 0; }
+      .content-table th { background: #D9D9D9; border-bottom: 2px solid #888; text-align: left; padding: 3px 4px; font-size: 10.5px; font-weight: bold;}
+      .content-table td { padding: 0.42em 4px; border-bottom: 1px solid #ddd; background: #EBE8D8; vertical-align: top; }
+      .content-table tr:nth-child(even) td { background: #E1DECD; }
+      .content-table .c-qty { width: 45px; text-align: center; }
+      .content-table td.c-qty { font-weight: bold; }
+      .content-table .c-code { width: 75px; }
+      .order-ref { flex-shrink: 0; margin-top: 4px; font-size: 11.5px; font-weight: bold; border-top: 1px dashed #888; padding-top: 4px; }
+      .order-ref span { font-weight: normal; }
+      .notes-box { margin-top: 2mm; flex-shrink: 0; min-height: 10mm; }
+      .notes-box .box-header { padding: 2px 6px; }
+      .notes-box .box-body { padding: 4px 6px; line-height: 1.2; }
+      .compact { padding: 4mm 5mm; }
+      .compact .top-row { margin-bottom: 2mm; padding-bottom: 1.5mm; }
+      .compact .print-logo { max-height: 13mm; }
+      .compact .sender-info { line-height: 1.2; }
+      .compact .qr-code { width: 14mm; height: 14mm; }
+      .compact .middle-row { height: 12.5mm; margin-bottom: 2mm; }
+      .compact .box-header { font-size: 9.5px; padding: 1px 8px; }
+      .compact .dest-box .box-body { padding: 3px 8px; }
+      .compact .collo-box { font-size: 16px; }
+      .compact .collo-part { margin-top: 0; }
+      .compact .content-box .box-body { padding: 2px 4px; }
+      .compact .content-table th { padding: 1px 4px; font-size: 9.5px; }
+      .compact .content-table td { padding: 0.22em 4px; line-height: 1.18; }
+      .compact .content-table .c-qty { width: 34px; }
+      .compact .content-table .c-code { width: 66px; }
+      .compact .order-ref { margin-top: 2px; padding-top: 2px; }
+      .compact .notes-box { margin-top: 1.5mm; min-height: 0; }
+      .compact .notes-box .box-body { padding: 2px 6px; }`;
+
+// packages: array di colli, ognuno un array di { code, desc, qty }
+async function buildLabelsDocument({ title, client, referent, orderRef, notes, packages }) {
+  const logoHtml = sharedCompanyLogo ? `<img src="${sharedCompanyLogo}" class="print-logo">` : `<div class="logo-area">SGA</div><div class="logo-sub">STUDIO GRAFICO ASSOCIATO</div>`;
+  const ref = String(orderRef || '').trim();
+  const notesHtml = notes ? esc(notes).replace(/\n/g, '<br>') : '';
+  const totalPackages = packages.length;
+
+  const pageHtml = (items, pkgIndex, part, parts, st) => `
+      <div class="label-page${st.compact ? ' compact' : ''}">
+        <div class="top-row">
+          <div class="logo-box">${logoHtml}</div>
+          <div class="sender-info">${LABEL_SENDER_HTML}</div>
+          <div class="qr-code"><img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=https://www.studiograficoassociato.com" alt="QR Code" style="width: 100%; height: 100%; object-fit: contain;"></div>
+        </div>
+        <div class="middle-row">
+          <div class="box dest-box">
+            <div class="box-header">DESTINATARIO:</div>
+            <div class="box-body" style="font-size: ${st.dest}px;">${esc(client)}${referent ? `${st.compact ? ' - ' : '<br>'}<span class="dest-ref">Rif: ${esc(referent)}</span>` : ''}</div>
+          </div>
+          <div class="collo-box"><div>Collo ${pkgIndex} di ${totalPackages}</div>${parts > 1 ? `<div class="collo-part">Etichetta ${part} di ${parts}</div>` : ''}</div>
+        </div>
+        <div class="box content-box">
+          <div class="box-header">CONTENUTO DEL COLLO:</div>
+          <div class="box-body">
+            <table class="content-table" style="font-size: ${st.font}px;">
+              <thead><tr><th class="c-qty">Q.T&Agrave;</th><th class="c-code">CODICE</th><th>DESCRIZIONE MATERIALE</th></tr></thead>
+              <tbody>${items.map(a => `<tr><td class="c-qty">${esc(a.qty)}x</td><td class="c-code">${esc(a.code)}</td><td>${esc(a.desc)}</td></tr>`).join('')}</tbody>
+            </table>
+            ${ref ? `<div class="order-ref">Rif. Ordine: <span>${esc(ref)}</span></div>` : ''}
+          </div>
+        </div>
+        ${notesHtml && part === 1 ? `<div class="box notes-box"><div class="box-header">NOTE / RIFERIMENTI:</div><div class="box-body" style="font-size: ${st.notes}px;">${notesHtml}</div></div>` : ''}
+      </div>`;
+
+  // Foglio di prova invisibile: misura con gli stessi font e le stesse misure della stampa
+  const frame = document.createElement('iframe');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.cssText = 'position:fixed;left:-10000px;top:0;width:148mm;height:105mm;border:0;visibility:hidden;';
+  document.body.appendChild(frame);
+
+  try {
+    const doc = frame.contentDocument;
+    doc.open();
+    doc.write(`<!DOCTYPE html><html><head><style>${LABEL_CSS}</style></head><body></body></html>`);
+    doc.close();
+
+    const st = { compact: false, font: LABEL_FONT_MAX, dest: 16, notes: 11 };
+    const render = (items, part) => { doc.body.innerHTML = pageHtml(items, 1, part, 2, st).replace(/<img[^>]*>/g, ''); };
+    const contentFits = (items, font, part) => {
+      st.font = font;
+      render(items, part);
+      const body = doc.querySelector('.content-box .box-body');
+      // 3px di margine: in stampa gli arrotondamenti possono essere diversi dallo schermo
+      const bottom = body.getBoundingClientRect().bottom;
+      const tableBottom = body.querySelector('table').getBoundingClientRect().bottom;
+      const refEl = body.querySelector('.order-ref');
+      if (!refEl) return tableBottom + 3 <= bottom;
+      const refBox = refEl.getBoundingClientRect();
+      return refBox.bottom <= bottom && tableBottom + parseFloat(doc.defaultView.getComputedStyle(refEl).marginTop) + 3 <= refBox.top;
+    };
+
+    // Destinatario e note lunghi: si stringono anche loro invece di essere tagliati
+    const setLayout = (compact) => {
+      st.compact = compact;
+      st.dest = compact ? 14 : 16;
+      st.notes = compact ? 10 : 11;
+      const destOver = () => { const el = doc.querySelector('.dest-box .box-body'); return el.scrollHeight > el.clientHeight; };
+      const notesOver = () => { const el = doc.querySelector('.notes-box'); return !!el && el.offsetHeight > 16 * 96 / 25.4; };
+      render(packages[0], 1);
+      while (destOver() && st.dest > 8) { st.dest -= 0.5; render(packages[0], 1); }
+      while (notesOver() && st.notes > 8) { st.notes -= 0.5; render(packages[0], 1); }
+    };
+
+    // Riempie le etichette una dopo l'altra; null se un articolo da solo non ci sta
+    const split = (items, font) => {
+      const pages = [];
+      let cur = [];
+      for (const it of items) {
+        if (contentFits([...cur, it], font, pages.length + 1)) { cur.push(it); continue; }
+        if (!cur.length) return null;
+        pages.push(cur);
+        cur = [it];
+        if (!contentFits(cur, font, pages.length + 1)) return null;
+      }
+      pages.push(cur);
+      return pages;
+    };
+
+    let pagesHtml = '';
+    const splitPackages = [];
+    let incomplete = false;
+
+    packages.forEach((items, idx) => {
+      let pages = null;
+      let font = LABEL_FONT_MAX;
+      for (const compact of [false, true]) {
+        setLayout(compact);
+        for (font = LABEL_FONT_MAX; font >= LABEL_FONT_MIN; font -= 0.5) {
+          if (contentFits(items, font, 1)) { pages = [items]; break; }
+        }
+        if (pages) break;
+      }
+      if (!pages) {
+        // Piu' etichette: il minor numero possibile, con il carattere piu' grande possibile
+        font = LABEL_FONT_MIN;
+        pages = split(items, font);
+        while (!pages && font > LABEL_FONT_EMERGENCY) { font -= 0.5; pages = split(items, font); }
+        if (!pages) { pages = items.map(it => [it]); incomplete = true; }
+        else {
+          for (let f = LABEL_FONT_MAX; f > font; f -= 0.5) {
+            const bigger = split(items, f);
+            if (bigger && bigger.length === pages.length) { pages = bigger; font = f; break; }
+          }
+        }
+      }
+      if (pages.length > 1) splitPackages.push({ num: idx + 1, count: pages.length });
+      st.font = font;
+      pages.forEach((p, i) => { pagesHtml += pageHtml(p, idx + 1, i + 1, pages.length, st); });
+    });
+
+    const html = `<!DOCTYPE html>
+  <html>
+  <head>
+    <meta charset="utf-8">
+    <title>${esc(title)}</title>
+    <style>${LABEL_CSS}
+    </style>
+  </head>
+  <body>${pagesHtml}
+  </body>
+  </html>`;
+    return { html, splitPackages, incomplete };
+  } finally {
+    frame.remove();
+  }
+}
+
+function labelsResultMessage(result, okText) {
+  if (result.incomplete) return "Attenzione: un testo è troppo lungo per l'etichetta, controlla prima di stampare.";
+  if (!result.splitPackages.length) return okText;
+  return result.splitPackages.map(s => `Collo ${s.num}: non ci stava tutto, create ${s.count} etichette da mettere sullo stesso pacco.`).join(' ');
 }
 
 // ============================================
 // STAMPA ETICHETTE COLLI LIBERA (SENZA COMMESSA)
 // ============================================
-function printFreeLabels() {
+async function printFreeLabels() {
   const client = document.getElementById('freeLabelClient').value.trim();
   if(!client) {
     return showToast("Inserisci il destinatario!");
@@ -5077,107 +5194,16 @@ function printFreeLabels() {
 
   playSound('success');
 
-  let labelsHtml = '';
-  const senderText = "<strong style='font-size: 11px;'>Studio Grafico Associato di Gastaldi Antonio Francesco</strong><br>Via Mario Groppo 4 - 12048 Sommariva del Bosco (CN)<br>Tel: 0172 560087 - info@studiograficoassociato.com<br>www.studiograficoassociato.com";
-  let logoHtml = sharedCompanyLogo ? `<img src="${sharedCompanyLogo}" class="print-logo">` : `<div class="logo-area">SGA</div><div class="logo-sub">STUDIO GRAFICO ASSOCIATO</div>`;
-
-  let orderRefHtml = "";
-  if (orderRef) {
-    orderRefHtml = `
-      <div style="margin-top: 8px; font-size: 11.5px; font-weight: bold; border-top: 1px dashed #888; padding-top: 4px;">
-        Rif. Ordine: <span style="font-weight: normal;">${orderRef}</span>
-      </div>
-    `;
-  }
-
-  packageNumbers.forEach((pkgNum, idx) => {
-    const currentPkgIndex = idx + 1;
-    const articlesInPkg = packages[pkgNum];
-
-    const articlesListHtml = articlesInPkg.map(a => `
-      <tr>
-        <td style="width: 45px; font-weight: bold; text-align: center; vertical-align: top; padding-top: 5px;">${a.qty}x</td>
-        <td style="width: 75px; vertical-align: top; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; padding-top: 5px;">${esc(a.code)}</td>
-        <td style="vertical-align: top; padding-bottom: 5px; padding-top: 5px;">${esc(a.desc)}</td>
-      </tr>`).join('');
-
-    const notesBoxHtml = labelNotes ? `
-        <div class="box notes-box" style="margin-top: 2mm; flex-shrink: 0; min-height: 10mm; max-height: 16mm;">
-          <div class="box-header" style="background: #555; padding: 2px 6px;">NOTE / RIFERIMENTI:</div>
-          <div class="box-body" style="font-size: 11px; padding: 4px 6px; line-height: 1.2;">
-            ${labelNotes.replace(/\n/g, '<br>')}
-          </div>
-        </div>
-    ` : '';
-
-    labelsHtml += `
-      <div class="label-page">
-        <div class="top-row">
-          <div class="logo-box">${logoHtml}</div>
-          <div class="sender-info">${senderText}</div>
-          <div class="qr-code"><img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=https://www.studiograficoassociato.com" alt="QR Code" style="width: 100%; height: 100%; object-fit: contain;"></div>
-        </div>
-        <div class="middle-row">
-          <div class="box dest-box">
-            <div class="box-header">DESTINATARIO:</div>
-            <div class="box-body" style="font-size: 16px; font-weight: bold; padding-top: 6px;">
-              ${client}<br><span style="font-weight: normal; font-size: 12px;">${referent ? 'Rif: ' + referent : ''}</span>
-            </div>
-          </div>
-          <div class="collo-box">Collo ${currentPkgIndex} di ${totalPackages}</div>
-        </div>
-        <div class="box content-box" style="flex: 1; display: flex; flex-direction: column;">
-          <div class="box-header">CONTENUTO DEL COLLO:</div>
-          <div class="box-body" style="padding: 4px; flex: 1; overflow: hidden; display: flex; flex-direction: column;">
-            <table class="content-table" style="flex: 1; margin-bottom: auto;">
-              <thead><tr><th style="width: 45px; text-align: center;">Q.T&Agrave;</th><th style="width: 75px;">CODICE</th><th>DESCRIZIONE MATERIALE</th></tr></thead>
-              <tbody>${articlesListHtml}</tbody>
-            </table>
-            ${orderRefHtml}
-          </div>
-        </div>
-        ${notesBoxHtml}
-      </div>
-    `;
+  const result = await buildLabelsDocument({
+    title: 'Etichetta_Libera',
+    client,
+    referent,
+    orderRef,
+    notes: labelNotes,
+    packages: packageNumbers.map(n => packages[n])
   });
 
-  const fullHtml = `<!DOCTYPE html>
-  <html>
-  <head>
-    <title>Etichetta_Libera</title>
-    <style>
-      @page { size: 148mm 105mm; margin: 0; }
-      body, html { margin: 0; padding: 0; width: 148mm; background: #fff; font-family: 'Helvetica Neue', Helvetica, Arial, sans-serif; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-      .label-page { width: 148mm; height: 105mm; padding: 5mm; box-sizing: border-box; display: flex; flex-direction: column; page-break-after: always; break-after: page; background: #fff; overflow: hidden; position: relative; }
-      .top-row { display: flex; justify-content: space-between; align-items: center; margin-bottom: 3.5mm; padding-bottom: 2.5mm; border-bottom: 2px solid #333; }
-      .logo-box { width: 38mm; display: flex; flex-direction: column; justify-content: center; }
-      .print-logo { max-height: 15mm; max-width: 100%; object-fit: contain; filter: brightness(0); object-position: left center; }
-      .logo-area { font-weight: 900; font-size: 32px; line-height: 0.9; letter-spacing: -2px; color: #000; display: flex; align-items: center; }
-      .logo-sub { font-size: 9px; font-weight: bold; letter-spacing: 0.5px; text-transform: uppercase; margin-top: 1px;}
-      .sender-info { flex: 1; text-align: center; font-size: 9.5px; line-height: 1.35; color: #000; padding: 0 3mm; }
-      .qr-code { width: 18mm; height: 18mm; border: 1.5px solid #333; padding: 1px; border-radius: 4px; flex-shrink: 0;}
-      .box { border: 2px solid #333; border-radius: 6px; overflow: hidden; display: flex; flex-direction: column;}
-      .box-header { background: #555; color: #fff; font-weight: bold; font-size: 11px; padding: 3px 8px; text-transform: uppercase; letter-spacing: 0.5px;}
-      .box-body { background: #EBE8D8; padding: 6px 8px; font-size: 12px; line-height: 1.25; color: #000; flex: 1; }
-      .middle-row { display: flex; gap: 3mm; height: 19mm; margin-bottom: 3mm;}
-      .dest-box { flex: 1; }
-      .dest-box .box-header { background: #444; }
-      .collo-box { width: 42mm; display: flex; align-items: center; justify-content: center; font-size: 18px; font-weight: bold; background: #EBE8D8; border: 2px solid #333; border-radius: 6px; color: #000;}
-      .content-box { flex: 1; }
-      .content-box .box-header { background: #fff; color: #000; border-bottom: 2px solid #333;}
-      .content-table { width: 100%; border-collapse: collapse; font-size: 13px; table-layout: auto; }
-      .content-table tr { page-break-inside: avoid; height: auto !important; }
-      .content-table th { background: #D9D9D9; border-bottom: 2px solid #888; text-align: left; padding: 3px 4px; font-size: 10.5px; font-weight: bold;}
-      .content-table td { padding: 3px 4px; border-bottom: 1px solid #ddd; background: #EBE8D8; font-size: 11.5px;}
-      .content-table tr:nth-child(even) td { background: #E1DECD; }
-    </style>
-  </head>
-  <body>
-    ${labelsHtml}
-  </body>
-  </html>`;
-
-  const blob = new Blob([fullHtml], { type: 'text/html' });
+  const blob = new Blob([result.html], { type: 'text/html' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -5187,7 +5213,7 @@ function printFreeLabels() {
   document.body.removeChild(a);
   URL.revokeObjectURL(url);
 
-  showToast("Etichetta Libera generata!");
+  showToast(labelsResultMessage(result, "Etichetta Libera generata!"));
 }
 
 // ============================================
