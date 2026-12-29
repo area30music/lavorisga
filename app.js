@@ -9,7 +9,7 @@ const firebaseConfig = {
 };
 
 // Numero di versione: lo aumento io a ogni consegna. Si vede in Impostazioni Generali.
-const APP_VERSION = 8;
+const APP_VERSION = 9;
 const APP_VERSION_DATE = "29/12/2026";
 
 // ==========================================
@@ -2474,29 +2474,57 @@ function compressImage(file, maxWidth, maxHeight, quality) {
 }
 
 
-function convertPdfToImage(file, scaleFactor, quality) {
+// Converte TUTTE le pagine del PDF, una immagine per pagina, nell'ordine del documento
+async function convertPdfToImages(file, scaleFactor, quality) {
+  const buffer = await file.arrayBuffer();
+  const pdf = await pdfjsLib.getDocument({ data: new Uint8Array(buffer) }).promise;
+  const images = [];
+  const failed = [];
+  for (let n = 1; n <= pdf.numPages; n++) {
+    try {
+      const page = await pdf.getPage(n);
+      const viewport = page.getViewport({ scale: scaleFactor });
+      const canvas = document.createElement('canvas');
+      const context = canvas.getContext('2d');
+      canvas.height = viewport.height;
+      canvas.width = viewport.width;
+      context.fillStyle = '#ffffff';
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      await page.render({ canvasContext: context, viewport: viewport }).promise;
+      images.push(canvas.toDataURL('image/jpeg', quality));
+      canvas.width = canvas.height = 0; // libera memoria: su iPad vecchi le pagine grandi la esauriscono
+      page.cleanup();
+    } catch (e) { console.error(e); failed.push(n); }
+  }
+  pdf.destroy();
+  if (failed.length) showInAppNotice('Nel PDF "' + (file.name || '') + '" non sono riuscito a convertire ' + (failed.length === 1 ? 'la pagina ' : 'le pagine ') + failed.join(', ') + '. Le altre sono allegate.', 'PDF convertito in parte');
+  return images;
+}
+
+// Una commessa puo' pesare al massimo 1 MB nel cloud: se l'immagine deve stare dentro la commessa la riduco finche' ci sta
+const CARD_MAX_CHARS = 900000;
+function resizeDataUrl(dataUrl, maxSide, quality) {
   return new Promise((resolve, reject) => {
-    const reader = new FileReader();
-    reader.onload = async function(e) {
-      try {
-        const typedarray = new Uint8Array(e.target.result);
-        const pdf = await pdfjsLib.getDocument({ data: typedarray }).promise;
-        const page = await pdf.getPage(1);
-        const viewport = page.getViewport({ scale: scaleFactor });
-        const canvas = document.createElement('canvas');
-        const context = canvas.getContext('2d');
-        canvas.height = viewport.height;
-        canvas.width = viewport.width;
-        context.fillStyle = '#ffffff';
-        context.fillRect(0, 0, canvas.width, canvas.height);
-        await page.render({ canvasContext: context, viewport: viewport }).promise;
-        resolve(canvas.toDataURL('image/jpeg', quality));
-      } catch (err) {
-        reject(err);
-      }
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, maxSide / Math.max(img.width, img.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(img.width * k); canvas.height = Math.round(img.height * k);
+      canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
+      resolve(canvas.toDataURL('image/jpeg', quality));
     };
-    reader.readAsArrayBuffer(file);
+    img.onerror = reject;
+    img.src = dataUrl;
   });
+}
+async function fitInsideCard(card, dataUrl) {
+  const room = CARD_MAX_CHARS - JSON.stringify(card).length;
+  if (dataUrl.length <= room) return dataUrl;
+  for (const [side, q] of [[1600, 0.7], [1300, 0.6], [1000, 0.5]]) {
+    const small = await resizeDataUrl(dataUrl, side, q);
+    if (small.length <= room) return small;
+  }
+  return null;
 }
 
 async function extractArticlesArubaLegacy(file) {
@@ -3252,6 +3280,12 @@ function refreshUploadingUI(card) {
     }
   } catch (e) { console.error(e); }
 }
+// Invio delle immagini una alla volta, nell'ordine; la rotellina si spegne dopo l'ultima
+async function uploadImagesInOrder(cardId, images, imgbbKey) {
+  for (let i = 0; i < images.length; i++) {
+    await finishBackgroundUpload(cardId, images[i], imgbbKey, i < images.length - 1);
+  }
+}
 async function finishBackgroundUpload(cardId, imgData, imgbbKey, keepSpinner) {
   let photo = null;
   let imgbbFailed = false;
@@ -3291,7 +3325,13 @@ async function finishBackgroundUpload(cardId, imgData, imgbbKey, keepSpinner) {
     return;
   }
   if (!Array.isArray(card.photos)) card.photos = [];
+  let tooBig = false;
+  if (photo && String(photo.image).startsWith('data:')) {
+    const fit = await fitInsideCard(card, photo.image).catch(() => null);
+    if (fit) photo.image = fit; else { photo = null; tooBig = true; }
+  }
   if (photo) card.photos.push(photo);
+  if (keepSpinner) card.uploading = Date.now();
   if (!keepSpinner) delete card.uploading;
   try {
     if (db) {
@@ -3304,7 +3344,9 @@ async function finishBackgroundUpload(cardId, imgData, imgbbKey, keepSpinner) {
     showToast('\u26a0\ufe0f Salvataggio allegato NON riuscito. Controlla la connessione.');
   }
   refreshUploadingUI(card);
-  if (imgbbFailed) {
+  if (tooBig) {
+    showInAppNotice('Nella commessa "' + (card.title || 'Senza titolo') + '" non c\'è più spazio: una o più pagine non sono state allegate.\n\nCon ImgBB attivo questo limite non c\'è. Controlla la chiave in Impostazioni Cloud e riallega il documento.', 'Pagine non allegate');
+  } else if (imgbbFailed) {
     showInAppNotice(
       'Il documento della commessa "' + (card.title || 'Senza titolo') + '" non è stato caricato sul server ImgBB.\n\n' +
       "L'allegato è comunque stato salvato dentro la commessa, in alta qualità. Se vuoi caricarlo anche su ImgBB, eliminalo e riallegalo più tardi." +
@@ -4132,7 +4174,7 @@ async function createNewCardInner() {
   let extractedMeta = {};
   let initialPhotos = [];
   
-  let pendingImgData = '';
+  let pendingImages = [];
   let pendingImgbbKey = null;
 
   if (tempFormFile) {
@@ -4140,13 +4182,13 @@ async function createNewCardInner() {
     try {
       if (tempFormFile.type === 'application/pdf') {
         // Conversione in immagine in parallelo alla lettura degli articoli
-        const imgPromise = convertPdfToImage(tempFormFile, pendingImgbbKey ? 3.0 : 2.0, pendingImgbbKey ? 0.90 : 0.8).catch(() => "");
+        const imgPromise = convertPdfToImages(tempFormFile, pendingImgbbKey ? 3.0 : 2.0, pendingImgbbKey ? 0.90 : 0.8).catch(() => []);
         const ex = await extractArticlesSafe(tempFormFile);
         extractedArticles = ex.articles;
         extractedMeta = ex.meta || {};
-        pendingImgData = await imgPromise;
+        pendingImages = await imgPromise;
       } else {
-        pendingImgData = await compressImage(tempFormFile, pendingImgbbKey ? 2400 : 1600, pendingImgbbKey ? 2400 : 1600, pendingImgbbKey ? 0.90 : 0.8);
+        pendingImages = [await compressImage(tempFormFile, pendingImgbbKey ? 2400 : 1600, pendingImgbbKey ? 2400 : 1600, pendingImgbbKey ? 0.90 : 0.8)];
       }
     } catch(e) { console.error(e); }
   }
@@ -4178,7 +4220,7 @@ async function createNewCardInner() {
     photos: initialPhotos,
     history: [{ stage: initialStage, label: `Inserito in "${initialStageLabel}"`, timestamp: new Date().toISOString() }]
   };
-  if (pendingImgData) newCard.uploading = Date.now();
+  if (pendingImages.length) newCard.uploading = Date.now();
 
   // Copia pulita: elimina eventuali valori non salvabili (undefined, NaN, proprieta' extra)
   const cleanCard = JSON.parse(JSON.stringify(newCard));
@@ -4195,7 +4237,7 @@ async function createNewCardInner() {
   
   closeModal('addCardModal');
   showToast("Commessa creata con successo!");
-  if (pendingImgData) finishBackgroundUpload(cleanCard.id, pendingImgData, pendingImgbbKey);
+  uploadImagesInOrder(cleanCard.id, pendingImages, pendingImgbbKey);
   if (importNote) showInAppNotice(importNote, 'Controlla gli articoli importati');
 }
 
@@ -5021,9 +5063,9 @@ async function handleDocumentUpload(event) {
   const pendingImages = [];
   for (const file of files) {
     try {
-      let imgData = "";
+      let images = [];
       if (file.type === 'application/pdf') {
-        const imgPromise = convertPdfToImage(file, imgbbKey ? 3.0 : 2.0, imgbbKey ? 0.90 : 0.8).catch(() => "");
+        const imgPromise = convertPdfToImages(file, imgbbKey ? 3.0 : 2.0, imgbbKey ? 0.90 : 0.8).catch(() => []);
         const exRes = await extractArticlesSafe(file);
         let extractedArticles = exRes.articles;
         const exMeta = exRes.meta || {};
@@ -5054,11 +5096,11 @@ async function handleDocumentUpload(event) {
           if (choice === 'replace' || empty) card.articles = extractedArticles;
           else card.articles.push(...extractedArticles);
         }
-        imgData = await imgPromise;
+        images = await imgPromise;
       } else {
-        imgData = await compressImage(file, imgbbKey ? 2400 : 1600, imgbbKey ? 2400 : 1600, imgbbKey ? 0.90 : 0.8);
+        images = [await compressImage(file, imgbbKey ? 2400 : 1600, imgbbKey ? 2400 : 1600, imgbbKey ? 0.90 : 0.8)];
       }
-      if (imgData) pendingImages.push(imgData);
+      pendingImages.push(...images.filter(Boolean));
     } catch (e) { console.error(e); }
   }
   
@@ -5075,12 +5117,7 @@ async function handleDocumentUpload(event) {
   if (uploadNotes.length) showInAppNotice(uploadNotes.join("\n\n"), 'Controlla gli articoli importati');
   setSyncStatus('saved');
 
-  // Invio sequenziale delle immagini; la rotellina si spegne dopo l'ultima
-  (async () => {
-    for (let i = 0; i < pendingImages.length; i++) {
-      await finishBackgroundUpload(card.id, pendingImages[i], imgbbKey, i < pendingImages.length - 1);
-    }
-  })();
+  uploadImagesInOrder(card.id, pendingImages, imgbbKey);
 }
 
 function removePhoto(event, index) { 
