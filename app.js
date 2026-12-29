@@ -9,8 +9,8 @@ const firebaseConfig = {
 };
 
 // Numero di versione: lo aumento io a ogni consegna. Si vede in Impostazioni Generali.
-const APP_VERSION = 6;
-const APP_VERSION_DATE = "28/12/2026";
+const APP_VERSION = 7;
+const APP_VERSION_DATE = "29/12/2026";
 
 // ==========================================
 // CHIAVE IMGBB (FOTO 4K)
@@ -1130,17 +1130,48 @@ function updateMasterSpeed(val) {
   masterScrollSpeed = parseFloat(val);
 }
 
-function syncClientsToCloud() {
-  if (db) {
-    db.collection('workflow_sga_settings').doc('clients').set({ db: CLIENTS_DB }).catch(err => console.error(err));
-  }
+// Rubrica clienti e articoli base stanno ciascuno in un solo documento: non si scrive mai prima di aver letto
+// quello che c'e' nel cloud, altrimenti un dispositivo appena aperto potrebbe sostituirlo con un elenco vecchio o vuoto.
+const listSync = {
+  clients: { loaded: false, pending: false, base: null, get: () => CLIENTS_DB, set: v => { CLIENTS_DB = v; }, key: x => x.id || stableStr(x), sort: (a, b) => String(a.name || '').localeCompare(String(b.name || '')) },
+  articles: { loaded: false, pending: false, base: null, get: () => ARTICLES_DB, set: v => { ARTICLES_DB = v; }, key: x => stableStr(x), sort: (a, b) => String(a.desc || '').localeCompare(String(b.desc || '')) }
+};
+function pushList(name) {
+  const L = listSync[name];
+  if (!db) return;
+  if (!L.loaded) { L.pending = true; return; }
+  const list = L.get();
+  if (stableStr(list) === stableStr(L.base)) return;
+  L.base = plainCopy(list);
+  db.collection('workflow_sga_settings').doc(name).set({ db: list }).catch(err => {
+    console.error(err);
+    showToast('⚠️ Salvataggio sul cloud NON riuscito. Controlla la connessione.');
+  });
 }
+function receiveList(name, remote) {
+  const L = listSync[name];
+  let result = remote, push = false;
+  if (L.pending) {
+    // modifiche fatte prima di aver letto il cloud: le riporto sopra l'elenco vero
+    const was = new Map((L.base || []).map(x => [L.key(x), stableStr(x)]));
+    const mine = new Map(L.get().map(x => [L.key(x), x]));
+    const out = remote.filter(x => !(was.has(L.key(x)) && !mine.has(L.key(x))));
+    mine.forEach((x, k) => {
+      if (was.get(k) === stableStr(x)) return;
+      const i = out.findIndex(y => L.key(y) === k);
+      if (i >= 0) out[i] = x; else out.push(x);
+    });
+    out.sort(L.sort);
+    result = out; push = true;
+  }
+  L.pending = false; L.loaded = true;
+  L.base = plainCopy(remote);
+  L.set(result);
+  if (push) pushList(name);
+}
+function syncClientsToCloud() { pushList('clients'); }
 
-function syncArticlesToCloud() {
-  if (db) {
-    db.collection('workflow_sga_settings').doc('articles').set({ db: ARTICLES_DB }).catch(err => console.error(err));
-  }
-}
+function syncArticlesToCloud() { pushList('articles'); }
 
 function registerClientAdvanced(name, referent, email, whatsapp) {
   if (!name || !name.trim()) return;
@@ -2070,6 +2101,8 @@ function updateCloudStatus(isOnline) {
 
 function listenToCloudUpdates() {
   if (!db) return;
+  listSync.clients.base = plainCopy(CLIENTS_DB);
+  listSync.articles.base = plainCopy(ARTICLES_DB);
   
   db.collection('workflow_sga_settings').doc('config').onSnapshot((doc) => {
     if (doc.exists) {
@@ -2104,14 +2137,15 @@ function listenToCloudUpdates() {
     if (doc.exists) {
       const data = doc.data();
       if (data.db && Array.isArray(data.db)) {
-        CLIENTS_DB = data.db;
+        receiveList('clients', data.db);
         localStorage.setItem('workflow_sga_clients_db', JSON.stringify(CLIENTS_DB));
         populateClientSelectors();
         if (activeSubSettingsType === 'crm') {
           openSubSettings('crm');
         }
       }
-    } else {
+    } else if (!doc.metadata.fromCache) {
+      listSync.clients.loaded = true;
       syncClientsToCloud();
     }
   });
@@ -2120,13 +2154,14 @@ function listenToCloudUpdates() {
     if (doc.exists) {
       const data = doc.data();
       if (data.db && Array.isArray(data.db)) {
-        ARTICLES_DB = data.db;
+        receiveList('articles', data.db);
         localStorage.setItem('workflow_sga_articles_db', JSON.stringify(ARTICLES_DB));
         if (activeSubSettingsType === 'articles') {
           openSubSettings('articles');
         }
       }
-    } else {
+    } else if (!doc.metadata.fromCache) {
+      listSync.articles.loaded = true;
       syncArticlesToCloud();
     }
   });
@@ -2136,9 +2171,14 @@ function listenToCloudUpdates() {
     const magMigrated = new Set();
     const activeMap = new Map();
 
+    const localById = new Map(state.cards.filter(Boolean).map(c => [c.id, c]));
+    const toSave = [];
+
     snapshot.docs.forEach((d) => {
       let docData = d.data();
       if (!docData.id) docData.id = d.id;
+      const rawStage = docData.stage;
+      const rawHistory = Array.isArray(docData.history) ? plainCopy(docData.history) : [];
       if (docData.stage === 'magazzino') magMigrated.add(docData.id);
       if (docData.stage === 'lavorato') {
         docData.stage = 'lavorato-da-bollettare';
@@ -2147,8 +2187,23 @@ function listenToCloudUpdates() {
         docData.stage = 'bollettato-da-consegnare';
         needsMigration = true;
       }
-      activeMap.set(docData.id, sanitizeCard(docData));
+      const remote = sanitizeCard(docData);
+      const local = localById.get(remote.id);
+      let card = remote;
+      if (local) {
+        if (mergeRemoteCard(local, remote)) toSave.push(local);
+        card = local;
+      }
+      rememberCard(remote);
+      if (rawStage !== remote.stage) {
+        // fase vecchia convertita: nel cloud c'e' ancora quella di prima, quindi va salvata
+        const b = cardBase.get(remote.id);
+        b.sig.stage = fieldSig('stage', rawStage); b.val.stage = rawStage;
+        b.sig.history = fieldSig('history', rawHistory); b.val.history = rawHistory;
+      }
+      activeMap.set(remote.id, card);
     });
+    if (toSave.length) setTimeout(() => toSave.forEach(c => syncCardToCloud(c)), 0);
 
     // Le archiviate restano in memoria solo se l'archivio e' stato aperto
     const keepArchived = window.__archivedLoaded
@@ -2166,6 +2221,7 @@ function listenToCloudUpdates() {
     }
 
     saveLocal();
+    refreshOpenDetail();
 
     if (needsMigration) {
       state.cards.forEach(c => syncCardToCloud(c));
@@ -2192,12 +2248,120 @@ function listenToCloudUpdates() {
   });
 }
 
+// ==========================================
+// SALVATAGGIO PER CAMPO
+// Per ogni commessa ricordo l'ultima versione vista nel cloud (cardBase). Quando si salva, parte solo
+// cio' che e' cambiato davvero: cosi' due persone sulla stessa commessa non si cancellano le modifiche.
+// ==========================================
+const cardBase = new Map();
+
+function stableStr(v) {
+  if (v === undefined) return '';
+  if (v === null || typeof v !== 'object') return JSON.stringify(v);
+  if (Array.isArray(v)) return '[' + v.map(x => stableStr(x) || 'null').join(',') + ']';
+  return '{' + Object.keys(v).filter(k => v[k] !== undefined).sort().map(k => JSON.stringify(k) + ':' + stableStr(v[k])).join(',') + '}';
+}
+function isBlankArticle(a) {
+  return !a || (!String(a.code || '').trim() && !String(a.desc || '').trim() && !parseFloat(a.qty) && !parseFloat(a.price));
+}
+// Firma di un campo. La riga vuota che la scheda mostra quando non ci sono articoli equivale a "nessun articolo".
+function fieldSig(field, v) {
+  if (field === 'articles' && Array.isArray(v) && v.length === 1 && isBlankArticle(v[0])) return '[]';
+  return stableStr(v);
+}
+function plainCopy(v) { return JSON.parse(JSON.stringify(v)); }
+
+function rememberCard(card) {
+  const sig = {}, val = {};
+  Object.keys(card).forEach(k => {
+    if (card[k] === undefined) return;
+    sig[k] = fieldSig(k, card[k]);
+    val[k] = card[k] !== null && typeof card[k] === 'object' ? plainCopy(card[k]) : card[k];
+  });
+  cardBase.set(card.id, { sig, val });
+}
+
+function changedFields(card) {
+  const base = cardBase.get(card.id);
+  if (!base) return null;
+  return Object.keys(card).filter(k => k !== 'id' && card[k] !== undefined && fieldSig(k, card[k]) !== base.sig[k]);
+}
+
+// Unisce due versioni di un elenco partendo dall'ultima versione comune: nessuna riga scritta va persa
+function mergeList(base, mine, theirs) {
+  const S = stableStr;
+  base = Array.isArray(base) ? base : [];
+  const out = plainCopy(Array.isArray(theirs) ? theirs : []);
+  if (mine.length < base.length) return plainCopy(mine);
+  const used = new Set();
+  mine.forEach((row, i) => {
+    if (i >= base.length) {
+      if (!out.some(r => S(r) === S(row))) out.push(plainCopy(row));
+      return;
+    }
+    if (S(row) === S(base[i])) return;
+    let j = out.findIndex((r, x) => !used.has(x) && S(r) === S(base[i]));
+    if (j < 0 && out.length >= base.length && !used.has(i)) j = i;
+    if (j < 0) { out.push(plainCopy(row)); return; }
+    used.add(j);
+    if (row && typeof row === 'object' && base[i] && typeof base[i] === 'object') {
+      Object.keys(row).forEach(k => { if (S(row[k]) !== S(base[i][k])) out[j][k] = row[k]; });
+    } else out[j] = row;
+  });
+  return out;
+}
+
+// Porta nella commessa in memoria la versione arrivata dal cloud, senza toccare cio' che si sta scrivendo qui.
+// L'oggetto resta lo stesso, cosi' le operazioni gia' iniziate non lavorano su una copia vecchia.
+function mergeRemoteCard(local, remote) {
+  const base = cardBase.get(remote.id);
+  let pending = false;
+  const next = {};
+  Object.keys(remote).forEach(k => {
+    const rs = fieldSig(k, remote[k]);
+    if (local[k] !== undefined && fieldSig(k, local[k]) === rs) { next[k] = local[k]; return; }
+    const mineChanged = base && local[k] !== undefined && fieldSig(k, local[k]) !== base.sig[k];
+    if (!mineChanged) { next[k] = remote[k]; return; }
+    if (Array.isArray(local[k])) next[k] = mergeList(base.val[k], local[k], remote[k]);
+    else next[k] = local[k];
+    if (fieldSig(k, next[k]) !== rs) pending = true;
+  });
+  if (base) Object.keys(local).forEach(k => {
+    if (next[k] === undefined && local[k] !== undefined && base.sig[k] === undefined) { next[k] = local[k]; pending = true; }
+  });
+  Object.keys(local).forEach(k => { if (next[k] === undefined) delete local[k]; });
+  Object.assign(local, next);
+  return pending;
+}
+
 function syncCardToCloud(card) {
   if (!db || !card) return;
-  db.collection('workflow_sga_cards').doc(card.id).set(card, { merge: true }).catch(err => {
+  const ref = db.collection('workflow_sga_cards').doc(card.id);
+  const onError = err => {
     console.error(err);
-    showToast('⚠️ Salvataggio sul cloud NON riuscito. Controlla la connessione.');
+    if (err && err.code === 'not-found') showToast('⚠️ Questa commessa è stata eliminata da un altro dispositivo. La trovi nel cestino.');
+    else showToast('⚠️ Salvataggio sul cloud NON riuscito. Controlla la connessione.');
+  };
+  const fields = changedFields(card);
+  if (!fields) {
+    // commessa nuova: si salva intera
+    rememberCard(card);
+    ref.set(card, { merge: true }).catch(onError);
+    return;
+  }
+  if (!fields.length) return;
+  const base = cardBase.get(card.id);
+  const upd = {};
+  fields.forEach(k => {
+    const v = card[k];
+    const old = base.val[k];
+    const onlyAdded = k === 'history' && Array.isArray(v) && Array.isArray(old) && v.length > old.length
+      && old.every((h, i) => stableStr(h) === stableStr(v[i]));
+    upd[k] = onlyAdded ? firebase.firestore.FieldValue.arrayUnion(...plainCopy(v.slice(old.length))) : (v !== null && typeof v === 'object' ? plainCopy(v) : v);
+    base.sig[k] = fieldSig(k, v);
+    base.val[k] = v !== null && typeof v === 'object' ? plainCopy(v) : v;
   });
+  ref.update(upd).catch(onError);
 }
 
 // Carica le commesse archiviate solo quando servono (archivio, report, backup)
@@ -2207,6 +2371,7 @@ function loadArchivedCards() {
     const activeCards = state.cards.filter(c => c && c.stage !== 'archiviato');
     const activeIds = new Set(activeCards.map(c => c.id));
     const archived = snap.docs.map(d => sanitizeCard(d.data())).filter(c => c && !activeIds.has(c.id));
+    archived.forEach(rememberCard);
     state.cards = [...activeCards, ...archived];
     window.__archivedLoaded = true;
   }).catch((e) => {
@@ -3160,51 +3325,117 @@ function saveLocal() {
   renderBoard();
 }
 
+// Copia completa letta dal server: commesse (anche archiviate), clienti, articoli base, storico clienti, impostazioni condivise.
+// Se manca anche un solo pezzo il file non viene creato e il backup NON risulta fatto.
 async function exportBackup() {
-  await loadArchivedCards();
-  const dataStr = "data:text/json;charset=utf-8," + encodeURIComponent(JSON.stringify(state));
-  const downloadAnchorNode = document.createElement('a');
-  downloadAnchorNode.setAttribute("href", dataStr);
-  downloadAnchorNode.setAttribute("download", "workflow_sga_backup.json");
-  document.body.appendChild(downloadAnchorNode);
-  downloadAnchorNode.click();
-  downloadAnchorNode.remove();
+  showToast('Preparo il backup...');
+  const srv = { source: 'server' };
+  const settings = db.collection('workflow_sga_settings');
+  let data;
+  try {
+    const [cards, clients, articles, config, hist] = await Promise.all([
+      db.collection('workflow_sga_cards').get(srv),
+      settings.doc('clients').get(srv), settings.doc('articles').get(srv), settings.doc('config').get(srv),
+      settings.where('kind', '==', 'client_history').get(srv)
+    ]);
+    const cfg = config.exists ? config.data() : {};
+    data = {
+      format: 'sga-backup', formatVersion: 2, createdAt: new Date().toISOString(),
+      cards: cards.docs.map(d => Object.assign({}, d.data(), { id: d.data().id || d.id })),
+      clients: clients.exists && Array.isArray(clients.data().db) ? clients.data().db : [],
+      articles: articles.exists && Array.isArray(articles.data().db) ? articles.data().db : [],
+      clientHistory: hist.docs.map(d => d.data()),
+      settings: { jobTypes: cfg.jobTypes || [], msgTemplate: cfg.msgTemplate || '', companyLogo: cfg.companyLogo || '' }
+    };
+  } catch (e) {
+    console.error(e);
+    playSound('alert');
+    showInAppNotice('Non sono riuscito a leggere tutti i dati dal cloud, quindi non ho creato il file. Controlla la connessione e riprova.', 'Backup non fatto');
+    return;
+  }
+  const url = URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' }));
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = 'workflow_sga_backup_' + histToday() + '.json';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 60000);
   markBackupDone();
+  showInAppNotice(`Nel file ci sono:\n${data.cards.length} commesse (archivio compreso)\n${data.clients.length} clienti\n${data.articles.length} articoli base\n${data.clientHistory.length} voci dello storico clienti`, 'Backup completo', 'ok');
 }
 
+// Il ripristino aggiunge solo quello che manca: non modifica e non raddoppia niente di cio' che c'e' gia'
 function importBackup(event) {
   const file = event.target.files[0];
   if (!file) return;
   const reader = new FileReader();
-  
-  reader.onload = function(e) {
-    try {
-      const importedState = JSON.parse(e.target.result);
-      if (importedState && Array.isArray(importedState.cards)) {
-        let count = 0;
-        importedState.cards.forEach(card => {
-           const safeCard = sanitizeCard(card);
-           if (safeCard) {
-             safeCard.id = 'c' + Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
-             state.cards.push(safeCard);
-             syncCardToCloud(safeCard);
-             if (safeCard.client) {
-               registerClientAdvanced(safeCard.client, safeCard.referent, safeCard.email, safeCard.whatsapp);
-             }
-             count++;
-           }
-        });
-        state.cards.sort((a,b) => (a.order || 0) - (b.order || 0));
-        saveLocal();
-        playSound('success');
-        showInAppNotice(`Backup ripristinato con successo! Importate ${count} commesse.`, 'Fatto', 'ok');
-      }
-    } catch(err) {
-      showInAppNotice("Errore lettura file.");
-    }
+  reader.onload = e => {
+    let data = null;
+    try { data = JSON.parse(e.target.result); } catch (err) {}
+    if (!data || !Array.isArray(data.cards)) return showInAppNotice("Errore lettura file: non sembra un backup di SGA Workflow.");
+    prepareRestore(data);
   };
   reader.readAsText(file);
-  event.target.value = ''; 
+  event.target.value = '';
+}
+
+async function prepareRestore(data) {
+  const srv = { source: 'server' };
+  const settings = db.collection('workflow_sga_settings');
+  const arr = x => Array.isArray(x) ? x.filter(Boolean) : [];
+  let missing;
+  try {
+    const [cards, clients, articles, hist] = await Promise.all([
+      db.collection('workflow_sga_cards').get(srv), settings.doc('clients').get(srv), settings.doc('articles').get(srv),
+      settings.where('kind', '==', 'client_history').get(srv)
+    ]);
+    const cardIds = new Set(cards.docs.map(d => d.id));
+    const histIds = new Set(hist.docs.map(d => d.id));
+    receiveList('clients', clients.exists && Array.isArray(clients.data().db) ? clients.data().db : []);
+    receiveList('articles', articles.exists && Array.isArray(articles.data().db) ? articles.data().db : []);
+    const ck = c => (String(c.name || '').trim() + '|' + String(c.referent || '').trim()).toLowerCase();
+    const ak = a => (String(a.code || '').trim() + '|' + String(a.desc || '').trim()).toLowerCase();
+    const cIds = new Set(CLIENTS_DB.map(c => c.id)), cKeys = new Set(CLIENTS_DB.map(ck)), aKeys = new Set(ARTICLES_DB.map(ak));
+    missing = {
+      cards: arr(data.cards).filter(c => !c.id || !cardIds.has(c.id)),
+      clients: arr(data.clients).filter(c => c.name && !cIds.has(c.id) && !cKeys.has(ck(c))),
+      articles: arr(data.articles).filter(a => a.desc && !aKeys.has(ak(a))),
+      history: arr(data.clientHistory).filter(h => h.id && !histIds.has('chist_' + h.id))
+    };
+  } catch (e) {
+    console.error(e);
+    return showInAppNotice('Non riesco a confrontare il backup con i dati nel cloud. Controlla la connessione e riprova: non ho cambiato niente.', 'Ripristino non fatto');
+  }
+  const tot = missing.cards.length + missing.clients.length + missing.articles.length + missing.history.length;
+  if (!tot) return showInAppNotice('Nel cloud c\'è già tutto quello che contiene questo backup. Non ho cambiato niente.', 'Niente da ripristinare', 'ok');
+  showInAppConfirm(`Rispetto al backup mancano:\n${missing.cards.length} commesse\n${missing.clients.length} clienti\n${missing.articles.length} articoli base\n${missing.history.length} voci dello storico\n\nLi aggiungo? Quello che c'è già resta com'è.`, () => { runRestore(missing); }, 'Aggiungi', 'Ripristino backup');
+}
+
+async function runRestore(missing) {
+  const settings = db.collection('workflow_sga_settings');
+  let ok = 0, failed = 0;
+  for (const c of missing.cards) {
+    try {
+      const card = sanitizeCard(c);
+      if (!card.id) card.id = 'c' + Date.now().toString(36) + Math.random().toString(36).substring(2, 7);
+      await db.collection('workflow_sga_cards').doc(card.id).set(card);
+      ok++;
+    } catch (e) { console.error(e); failed++; }
+  }
+  for (const h of missing.history) {
+    try { await settings.doc('chist_' + h.id).set(h); ok++; } catch (e) { console.error(e); failed++; }
+  }
+  if (missing.clients.length) {
+    CLIENTS_DB = CLIENTS_DB.concat(missing.clients).sort(listSync.clients.sort);
+    syncClientsToCloud(); populateClientSelectors(); ok += missing.clients.length;
+  }
+  if (missing.articles.length) {
+    ARTICLES_DB = ARTICLES_DB.concat(missing.articles).sort(listSync.articles.sort);
+    syncArticlesToCloud(); ok += missing.articles.length;
+  }
+  playSound(failed ? 'alert' : 'success');
+  showInAppNotice(`Elementi ripristinati: ${ok}.` + (failed ? `\nNon riusciti: ${failed}. Riprova con lo stesso file: aggiunge solo quelli che mancano.` : ''), failed ? 'Ripristino incompleto' : 'Fatto', failed ? undefined : 'ok');
 }
 
 // Contatore in alto, solo Master View: commesse per colonna + scadute/oggi
@@ -3406,6 +3637,15 @@ function createCardHTML(card) {
       <i data-lucide="mail" class="w-3.5 h-3.5"></i>
     </button>` : '';
     
+  const lastRem = lastQuoteReminder(card);
+  const quoteReminderHTML = (card.stage === 'prev-inviato' && (card.email || card.whatsapp)) ? `
+    <div class="mt-1 flex items-center gap-1.5 flex-wrap">
+      <button onclick="event.stopPropagation(); triggerQuoteReminder('${card.id}')" class="hide-in-master inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border-emerald-700 cursor-pointer transition-colors" title="Prepara un messaggio per chiedere se ha visto il preventivo">
+        <i data-lucide="message-circle" class="w-3 h-3"></i> Sollecita
+      </button>
+      ${lastRem ? `<span class="px-1.5 py-0.5 rounded border text-[10px] bg-slate-800 text-slate-300 border-slate-700">Sollecitato il ${new Date(lastRem.at).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</span>` : ''}
+    </div>` : '';
+
   const savedPackageCount = getSavedLabelPackageCount(card);
   const printLabelIconHTML = (card.stage === 'lavorato-da-bollettare' || savedPackageCount > 0) ? `
     <span class="ml-2 inline-flex items-center gap-1">
@@ -3429,6 +3669,7 @@ function createCardHTML(card) {
       ${checklistBadgeHTML}
       ${notesBadgeHTML}
       ${staleBadgeHTML}
+      ${quoteReminderHTML}
       ${machineBadgeHTML}
       ${deliveryHTML}
       ${thumbnailHTML}
@@ -3557,10 +3798,55 @@ function triggerNotifyById(id) {
   if (card) checkAndTriggerClientNotification(card);
 }
 
-function checkAndTriggerClientNotification(card) {
+// Numero per wa.me: solo cifre, col prefisso internazionale. Se manca aggiunge 39. Il numero salvato non cambia.
+function whatsappNumber(raw) {
+  let t = String(raw || '').trim();
+  const first = t.split(/[\/;,]| - /)[0];
+  if (first.replace(/\D/g, '').length >= 9) t = first;
+  const intl = /^\(?\s*(\+|00)/.test(t);
+  let d = t.replace(/\D/g, '');
+  if (intl) return d.replace(/^00/, '');
+  if (/^39\d{9,11}$/.test(d) && d.length >= 11) return d;
+  if (/^3\d{8,9}$/.test(d) || /^0\d{5,10}$/.test(d)) return '39' + d;
+  return d;
+}
+
+// Sollecito dei preventivi inviati
+let activeNotifyMode = 'ready';
+function lastQuoteReminder(card) {
+  const r = Array.isArray(card.quoteReminders) ? card.quoteReminders : [];
+  return r.length ? r[r.length - 1] : null;
+}
+function triggerQuoteReminder(id) {
+  playSound('click');
+  const card = state.cards.find(c => c.id === id);
+  if (card) checkAndTriggerClientNotification(card, 'quote');
+}
+function getQuoteReminderMessage(card) {
+  const saluto = card.referent || (card.client ? 'ditta ' + card.client : 'Cliente');
+  const sent = (card.history || []).slice().reverse().find(h => h && h.stage === 'prev-inviato' && h.timestamp);
+  const quando = sent ? ' del ' + new Date(sent.timestamp).toLocaleDateString('it-IT') : '';
+  const rif = card.orderRef ? ' (rif. ' + card.orderRef + ')' : '';
+  return `Buongiorno ${saluto},\n\nle scriviamo per il preventivo${quando}${rif}: ha avuto modo di vederlo?\n\nSe ha domande o vuole cambiare qualcosa, ci risponda pure qui. Se invece va bene così, ci dia conferma e iniziamo a preparare il lavoro.\n\nCordiali saluti,\nSGA Studio Grafico Associato`;
+}
+function recordQuoteReminder(card, via) {
+  if (!Array.isArray(card.quoteReminders)) card.quoteReminders = [];
+  card.quoteReminders.push({ at: new Date().toISOString(), via });
+  saveLocal();
+  syncCardToCloud(card);
+}
+
+function checkAndTriggerClientNotification(card, mode) {
   if (!card.whatsapp && !card.email && !card.client) return;
   
   activeNotifyCard = card;
+  activeNotifyMode = mode === 'quote' ? 'quote' : 'ready';
+  const quote = activeNotifyMode === 'quote';
+  const lastRem = quote ? lastQuoteReminder(card) : null;
+  document.getElementById('notifyTitle').innerText = quote ? 'Sollecito preventivo' : 'Commessa Pronta!';
+  document.getElementById('notifySubtitle').innerText = quote
+    ? (lastRem ? 'Già sollecitato il ' + new Date(lastRem.at).toLocaleDateString('it-IT') + '. Vuoi scrivere di nuovo?' : 'Vuoi chiedere al cliente se ha visto il preventivo?')
+    : 'Vuoi avvisare il cliente?';
   document.getElementById('notifyClientName').innerText = card.client || 'N/D';
   document.getElementById('notifyClientRef').innerText = card.referent || 'Nessun referente';
   document.getElementById('notifyClientWa').innerText = card.whatsapp || 'Non disponibile';
@@ -3614,19 +3900,23 @@ function getNotificationMessage(card) {
 
 function sendWhatsAppNotification() {
   if (!activeNotifyCard || !activeNotifyCard.whatsapp) return;
-  const msgTesto = getNotificationMessage(activeNotifyCard);
+  const quote = activeNotifyMode === 'quote';
+  const msgTesto = quote ? getQuoteReminderMessage(activeNotifyCard) : getNotificationMessage(activeNotifyCard);
   const msg = encodeURIComponent(msgTesto);
-  let phone = activeNotifyCard.whatsapp.replace(/[^0-9+]/g, '');
+  const phone = whatsappNumber(activeNotifyCard.whatsapp);
   window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
+  if (quote) recordQuoteReminder(activeNotifyCard, 'whatsapp');
   closeModal('clientNotifyModal');
 }
 
 function sendEmailNotification() {
   if (!activeNotifyCard || !activeNotifyCard.email) return;
-  const msgTesto = getNotificationMessage(activeNotifyCard);
-  const subject = encodeURIComponent(`Avviso: Ordine pronto per il ritiro - ${activeNotifyCard.title}`);
+  const quote = activeNotifyMode === 'quote';
+  const msgTesto = quote ? getQuoteReminderMessage(activeNotifyCard) : getNotificationMessage(activeNotifyCard);
+  const subject = encodeURIComponent(quote ? `Preventivo SGA Studio Grafico Associato${activeNotifyCard.orderRef ? ' - ' + activeNotifyCard.orderRef : ''}` : `Avviso: Ordine pronto per il ritiro - ${activeNotifyCard.title}`);
   const body = encodeURIComponent(msgTesto);
   window.location.href = `mailto:${activeNotifyCard.email}?subject=${subject}&body=${body}`;
+  if (quote) recordQuoteReminder(activeNotifyCard, 'email');
   closeModal('clientNotifyModal');
 }
 
@@ -3660,6 +3950,7 @@ function resetCardCustomColor() {
     const colorInput = document.getElementById('editCardColor');
     colorInput.value = colDef ? colDef.hexDefault : '#4f46e5';
     colorInput.dataset.defaultColor = colorInput.value;
+    rememberDetailForm(['editCardColor']);
     
     saveLocal();
     syncCardToCloud(card);
@@ -3842,41 +4133,93 @@ async function createNewCardInner() {
   if (importNote) showInAppNotice(importNote, 'Controlla gli articoli importati');
 }
 
+// Valori dei campi all'apertura della scheda: si salvano solo quelli cambiati da chi sta scrivendo
+const DETAIL_FIELDS = { editTitle: 'title', editReferent: 'referent', editEmail: 'email', editWhatsapp: 'whatsapp', editDeliveryDate: 'deliveryDate', editMachine: 'machine', editOrderRef: 'orderRef', editJobNotes: 'jobNotes', editJobType: 'jobType', editCustomJobType: '', editCardColor: 'customColor' };
+let detailFormBase = {};
+let detailShown = {};
+
+function rememberDetailForm(ids) {
+  (ids || Object.keys(DETAIL_FIELDS)).forEach(id => { const el = document.getElementById(id); if (el) detailFormBase[id] = el.value; });
+}
+function rememberDetailLists(card) {
+  detailShown = { id: card.id, articles: fieldSig('articles', card.articles), photos: fieldSig('photos', card.photos), checklist: fieldSig('checklist', card.checklist), uploading: isCardUploading(card) };
+}
+
+// Quando arriva una modifica da un altro dispositivo aggiorna la scheda aperta, lasciando stare i campi che si stanno scrivendo
+function refreshOpenDetail() {
+  const modal = document.getElementById('detailModal');
+  if (!modal || modal.classList.contains('hidden')) return;
+  const card = state.cards.find(c => c && c.id === activeCardId);
+  if (!card || detailShown.id !== card.id) return;
+  Object.keys(DETAIL_FIELDS).forEach(id => {
+    const field = DETAIL_FIELDS[id];
+    const el = document.getElementById(id);
+    if (!field || !el || el.value !== detailFormBase[id]) return;
+    const val = field === 'customColor' ? (card.customColor || el.dataset.defaultColor || el.value) : (card[field] || '');
+    if (el.value === val) return;
+    if (id === 'editJobType') fillJobTypeSelect(el, val, true); else el.value = val;
+    detailFormBase[id] = el.value;
+  });
+  const old = detailShown;
+  if (fieldSig('articles', card.articles) !== old.articles) {
+    const act = document.activeElement;
+    const inTable = act && act.dataset && act.dataset.field && act.closest('#articlesTableBody');
+    const shown = document.querySelectorAll('#articlesTableBody tr').length;
+    const differs = [...document.querySelectorAll('#articlesTableBody [data-field]')].some(el => {
+      const r = card.articles[parseInt(el.dataset.index)];
+      return !r || String(r[el.dataset.field] === undefined || r[el.dataset.field] === null ? '' : r[el.dataset.field]) !== el.value;
+    });
+    if (differs || shown !== Math.max(1, card.articles.length)) {
+      const keep = inTable ? { f: act.dataset.field, v: act.value, i: parseInt(act.dataset.index), s: null } : null;
+      if (keep) { try { keep.s = act.selectionStart; } catch (e) {} }
+      renderArticlesTable(card);
+      if (keep) {
+        const same = r => r && String(r[keep.f] === undefined || r[keep.f] === null ? '' : r[keep.f]) === keep.v;
+        const i = same(card.articles[keep.i]) ? keep.i : card.articles.findIndex(same);
+        const el = i >= 0 ? document.querySelector(`#articlesTableBody [data-field="${keep.f}"][data-index="${i}"]`) : null;
+        if (el) { el.focus(); try { if (keep.s !== null) el.setSelectionRange(keep.s, keep.s); } catch (e) {} }
+      }
+    }
+  }
+  if (fieldSig('photos', card.photos) !== old.photos || isCardUploading(card) !== old.uploading) renderAttachments(card);
+  if (fieldSig('checklist', card.checklist) !== old.checklist) renderChecklist(card);
+  rememberDetailLists(card);
+}
+
 function saveCardEdits(silent = false) {
   const card = state.cards.find(c => c.id === activeCardId);
   if (!card) return;
-  
-  card.title = document.getElementById('editTitle').value.trim();
+  const changed = id => { const el = document.getElementById(id); return !!el && el.value !== detailFormBase[id]; };
+  const val = id => document.getElementById(id).value;
+
+  if (changed('editTitle')) card.title = val('editTitle').trim();
   card.client = card.title;
-  card.referent = document.getElementById('editReferent').value.trim();
-  card.email = document.getElementById('editEmail').value.trim();
-  card.whatsapp = document.getElementById('editWhatsapp').value.trim();
-  card.machine = document.getElementById('editMachine').value;
-  card.orderRef = document.getElementById('editOrderRef') ? document.getElementById('editOrderRef').value.trim() : '';
-  
+  if (changed('editReferent')) card.referent = val('editReferent').trim();
+  if (changed('editEmail')) card.email = val('editEmail').trim();
+  if (changed('editWhatsapp')) card.whatsapp = val('editWhatsapp').trim();
+  if (changed('editMachine')) card.machine = val('editMachine');
+  if (changed('editOrderRef')) card.orderRef = val('editOrderRef').trim();
+
   if (card.client) {
     registerClientAdvanced(card.client, card.referent, card.email, card.whatsapp);
   }
-  
-  card.deliveryDate = document.getElementById('editDeliveryDate').value;
-  
-  const colorInput = document.getElementById('editCardColor');
-  const selectedColor = colorInput.value.toLowerCase();
-  const defaultColor = colorInput.dataset.defaultColor ? colorInput.dataset.defaultColor.toLowerCase() : "";
-  
-  if (selectedColor === defaultColor) {
-    card.customColor = "";
-  } else {
-    card.customColor = colorInput.value;
+
+  if (changed('editDeliveryDate')) card.deliveryDate = val('editDeliveryDate');
+
+  if (changed('editCardColor')) {
+    const colorInput = document.getElementById('editCardColor');
+    const defaultColor = colorInput.dataset.defaultColor ? colorInput.dataset.defaultColor.toLowerCase() : "";
+    card.customColor = colorInput.value.toLowerCase() === defaultColor ? "" : colorInput.value;
   }
-  
-  let newJobType = document.getElementById('editJobType').value;
-  if (newJobType === 'custom') {
-    newJobType = document.getElementById('editCustomJobType').value.trim() || card.jobType;
+
+  if (changed('editJobType') || changed('editCustomJobType')) {
+    let newJobType = val('editJobType');
+    if (newJobType === 'custom') newJobType = val('editCustomJobType').trim() || card.jobType;
+    card.jobType = newJobType;
   }
-  card.jobType = newJobType;
   const jobNotesEl = document.getElementById('editJobNotes');
-  if (jobNotesEl) card.jobNotes = jobNotesEl.value;
+  if (jobNotesEl && changed('editJobNotes')) card.jobNotes = jobNotesEl.value;
+  rememberDetailForm();
   
   saveLocal();
   syncCardToCloud(card);
@@ -4287,9 +4630,11 @@ function openDetail(id) {
     }
   });
 
+  rememberDetailForm();
   renderArticlesTable(card);
   renderAttachments(card);
   renderChecklist(card);
+  rememberDetailLists(card);
   
   const timeline = document.getElementById('storyboardTimeline');
   timeline.innerHTML = '';
@@ -4629,13 +4974,13 @@ async function handleDocumentUpload(event) {
             if (okRef !== null) {
               card.orderRef = okRef;
               const oe = document.getElementById('editOrderRef');
-              if (oe) oe.value = card.orderRef;
+              if (oe) { oe.value = card.orderRef; rememberDetailForm(['editOrderRef']); }
             }
           }
           if (!card.deliveryDate && exMeta.deliveryDate) {
             card.deliveryDate = exMeta.deliveryDate;
             const de = document.getElementById('editDeliveryDate');
-            if (de) de.value = card.deliveryDate;
+            if (de) { de.value = card.deliveryDate; rememberDetailForm(['editDeliveryDate']); }
           }
           const note = checkImportTotals(extractedArticles, exMeta);
           if (note) uploadNotes.push(note);
@@ -4912,7 +5257,7 @@ async function generateAndPrintLabels() {
   }
 
   try {
-    await db.collection('workflow_sga_cards').doc(card.id).set(card, { merge: true });
+    await db.collection('workflow_sga_cards').doc(card.id).set({ labelNotes: card.labelNotes, labelPackages: card.labelPackages }, { merge: true });
   } catch (error) {
     console.error(error);
     if (previousLabelPackages === undefined) delete card.labelPackages;
