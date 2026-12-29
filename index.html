@@ -276,9 +276,13 @@
   <div id="masterCounter" class="show-in-master flex-wrap items-center gap-2 px-3 md:px-4 pt-2"></div>
 
   <!-- WORKSPACE A SCORRIMENTO ORIZZONTALE -->
-  <main id="board" class="flex-1 overflow-x-auto overflow-y-hidden flex gap-4 p-3 md:p-4 items-start select-none relative scroll-smooth">
+  <div id="todayStrip" class="hidden hide-in-master"></div>
+  <div class="flex-1 min-h-0 flex">
+  <aside id="masterUrgent" class="hidden"></aside>
+  <main id="board" class="flex-1 overflow-x-auto overflow-y-hidden flex gap-4 p-3 md:p-4 items-start select-none relative scroll-smooth min-w-0">
     <!-- Colonne generate via JS -->
   </main>
+  </div>
 
   <!-- MODAL: MENU PRINCIPALE IMPOSTAZIONI A CARD -->
   <div id="settingsModal" class="hidden fixed inset-0 bg-slate-950/80 backdrop-blur-sm z-50 flex items-center justify-center p-4">

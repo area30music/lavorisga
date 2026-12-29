@@ -201,7 +201,12 @@ function setViewMode(mode) {
   if (typeof activeSubSettingsType !== 'undefined' && activeSubSettingsType === 'viewmode') openSubSettings('viewmode');
 }
 applyViewMode();
-window.addEventListener('resize', () => { if (getViewMode() === 'auto') applyViewMode(); });
+window.addEventListener('resize', () => {
+  if (getViewMode() !== 'auto') return;
+  const before = document.documentElement.dataset.view;
+  applyViewMode();
+  if (before !== document.documentElement.dataset.view && typeof state !== 'undefined' && state && document.getElementById('board').children.length) renderBoard();
+});
 
 if (!firebase.apps.length) {
   firebase.initializeApp(firebaseConfig);
@@ -434,7 +439,7 @@ function showPickupLate() {
   if (d) d.value = 'ritiro';
   handleGlobalDeadlineChange();
   const zone = document.querySelector('.card-dropzone[data-col="bollettato-da-consegnare"]');
-  const col = zone && zone.closest('.board-column');
+  const col = zone && (zone.closest('.board-column') || zone);
   if (col) col.scrollIntoView({ inline: 'center', block: 'nearest' });
 }
 function snoozePickupLate() {
@@ -485,7 +490,7 @@ function updateBoardWarning(renderedCount) {
   const late = active.filter(c => pickupLateDays(c) > 0);
   let snoozed = false;
   try { snoozed = localStorage.getItem('sga_pickup_snooze') === localIsoDate(new Date()); } catch (e) {}
-  if (late.length && !snoozed && globalFilterDeadline !== 'ritiro') {
+  if (late.length && !useLanes() && !snoozed && globalFilterDeadline !== 'ritiro') {
     const names = late.slice(0, 3).map(c => esc(c.title || 'Senza titolo')).join(', ') + (late.length > 3 ? ' e altri ' + (late.length - 3) : '');
     html += `<div class="flex items-center justify-between gap-2 bg-teal-950/60 border border-teal-700/60 text-teal-200 text-xs rounded-lg px-3 py-2 ${html ? 'mt-2' : ''}">
       <span><b>${late.length}</b> ${late.length === 1 ? 'lavoro pronto non ancora ritirato' : 'lavori pronti non ancora ritirati'}: ${names}</span>
@@ -2085,9 +2090,9 @@ function startAutoScroll() {
     }
     
     if (board) {
-      const activeCols = board.querySelectorAll('.board-column');
+      const activeCols = [...board.querySelectorAll('.board-column'), document.getElementById('masterUrgent')].filter(Boolean);
       activeCols.forEach(col => {
-        const dropzone = col.querySelector('.card-dropzone');
+        const dropzone = col.querySelector('.card-dropzone, .mu-list');
         if (dropzone && dropzone.scrollHeight > dropzone.clientHeight) {
           if (!dropzone.dataset.vDir) dropzone.dataset.vDir = 1;
           if (!dropzone.dataset.vPause) dropzone.dataset.vPause = 0;
@@ -3562,6 +3567,8 @@ function renderBoard() {
   const board = document.getElementById('board');
   if (!board) return;
   updateMasterCounter();
+  const laneScroll = {};
+  board.querySelectorAll('.b-scroll').forEach(el => { laneScroll[el.dataset.lane] = el.scrollTop; });
   board.innerHTML = '';
   
   if (!state || !Array.isArray(state.cards)) {
@@ -3583,7 +3590,7 @@ function renderBoard() {
   }
   
   let renderedCount = 0;
-  columnsToRender.forEach(col => {
+  const cardsOf = col => {
     let colCards = state.cards.filter(c => c && c.stage === col.id);
     
     if (globalSearchQuery) {
@@ -3607,6 +3614,17 @@ function renderBoard() {
     renderedCount += colCards.length;
     
     colCards.sort((a,b) => (a.order || 0) - (b.order || 0));
+    return colCards;
+  };
+
+  renderTodayStrip();
+  renderMasterUrgent();
+  board.classList.toggle('lanes', useLanes());
+  if (useLanes()) {
+    renderLanes(board, cardsOf);
+    board.querySelectorAll('.b-scroll').forEach(el => { el.scrollTop = laneScroll[el.dataset.lane] || 0; });
+  } else columnsToRender.forEach(col => {
+    const colCards = cardsOf(col);
     
     const colEl = document.createElement('div');
     colEl.className = `board-column k-col flex flex-col h-full shrink-0 overflow-hidden ${colCards.length ? '' : 'empty'}`;
@@ -3656,6 +3674,125 @@ function deliveryInfo(card) {
   if (diff === 0) return { cls: 'late', date, text: 'oggi' };
   if (diff === 1) return { cls: 'soon', date, text: 'domani' };
   return { cls: diff <= 7 ? 'soon' : 'ok', date, text: 'tra ' + diff + ' giorni' };
+}
+
+// ==========================================
+// VERSIONE B: lavagna in quattro aree, tutta in una schermata (PC e iPad)
+// Le fasi sono le stesse; su iPhone resta una colonna per volta.
+// ==========================================
+const LANES = [
+  { name: 'Preventivi', stages: ['prev-da-fare', 'prev-inviato'] },
+  { name: 'Acquisti', stages: ['da-ordinare', 'ordinato'] },
+  { name: 'Produzione', stages: ['da-lavorare', 'in-lavorazione'], wide: true },
+  { name: 'Consegna', stages: ['lavorato-da-bollettare', 'bollettato-da-consegnare', 'fatturato'] }
+];
+function useLanes() { return !isMasterMode && resolveViewMode() !== 'phone'; }
+
+function createRowHTML(card) {
+  const custom = card.customColor || '';
+  const ink = custom ? getContrastTextColor(custom) : '';
+  const style = custom ? `--card:${custom};--ink:${ink};--soft:${ink};--line:${ink === '#0f172a' ? 'rgba(0,0,0,.2)' : 'rgba(255,255,255,.28)'}` : '';
+  const itDay = x => new Date(x).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+  const tag = (icon, text, cls) => `<span class="k-tag ${cls || ''}"><i data-lucide="${icon}"></i>${text}</span>`;
+  const del = deliveryInfo(card);
+  const total = Array.isArray(card.checklist) ? card.checklist.length : 0;
+  const done = total ? card.checklist.filter(i => i.done).length : 0;
+  const stale = staleInfo(card), notice = lastClientNotice(card), late = pickupLateDays(card), rem = lastQuoteReminder(card);
+  const colli = getSavedLabelPackageCount(card);
+  const contact = card.email || card.whatsapp;
+  const i = COLUMNS_CONFIG.findIndex(c => c.id === card.stage);
+  const prev = COLUMNS_CONFIG[i - 1], next = COLUMNS_CONFIG[i + 1];
+  const sub = [card.referent, card.jobType].filter(Boolean).map(esc).join(' · ');
+  const n = card.photos ? card.photos.length : 0;
+  const tags = [
+    card.orderRef ? `<span class="k-tag">${esc(card.orderRef)}</span>` : '',
+    (card.machine && card.stage !== 'in-lavorazione') ? tag('cpu', esc(card.machine)) : '',
+    total ? tag('check-square', done + '/' + total, done === total ? 'good' : '') : '',
+    (card.jobNotes && String(card.jobNotes).trim()) ? tag('sticky-note', 'Note') : '',
+    colli ? tag('printer', colli + (colli === 1 ? ' collo' : ' colli')) : '',
+    stale ? tag('hourglass', 'Ferma da ' + stale + ' gg', 'warn') : '',
+    (card.stage === 'prev-inviato' && rem) ? tag('message-circle', 'Sollecitato il ' + itDay(rem.at)) : '',
+    notice ? tag(late ? 'hourglass' : 'check', 'Avvisato il ' + itDay(notice.at) + (late ? ', non ritirato da ' + late + ' gg' : ''), late ? 'warn' : 'good') : '',
+    isCardUploading(card) ? '<span class="k-tag"><span class="k-spin"></span>Carico allegati</span>' : ''
+  ].join('');
+  const act = (fn, icon, title, text) => `<button onclick="event.stopPropagation(); ${fn}" class="k-act ${text ? 'wide' : ''}" title="${title}"><i data-lucide="${icon}"></i>${text || ''}</button>`;
+  return `
+    <div draggable="true" ondragstart="handleDragStart(event)" id="card-${card.id}" data-id="${card.id}" onclick="playSound('click'); openDetail('${card.id}')" style="${style}" class="k-card b-row ${custom ? 'custom' : ''}">
+      <div class="b-main">
+        ${n ? `<div class="b-thumb"><img src="${card.photos[0].image}" loading="lazy" style="transform: rotate(${card.photos[0].rotation || 0}deg);">${n > 1 ? `<b>${n}</b>` : ''}</div>` : ''}
+        <div class="b-text"><h4 class="k-title">${esc(card.title || 'Senza titolo')}</h4><div class="k-who">${sub}</div></div>
+        ${del ? `<div class="b-when ${del.cls}"><b>${del.text || del.date}</b>${del.text ? `<span>${del.date}</span>` : ''}</div>` : ''}
+      </div>
+      ${tags ? `<div class="k-tags">${tags}</div>` : ''}
+      <div class="b-foot" onclick="event.stopPropagation()">
+        ${act(`moveCardVertical('${card.id}', -1)`, 'chevron-up', 'Sposta su')}
+        ${act(`moveCardVertical('${card.id}', 1)`, 'chevron-down', 'Sposta giù')}
+        ${prev ? act(`moveCardStep('${card.id}', -1)`, 'undo-2', 'Torna a ' + esc(prev.label)) : ''}
+        <span class="b-gap"></span>
+        ${(card.stage === 'prev-inviato' && contact) ? act(`triggerQuoteReminder('${card.id}')`, 'message-circle', 'Chiedi se ha visto il preventivo', 'Sollecita') : ''}
+        ${(card.stage === 'bollettato-da-consegnare' && contact) ? act(`triggerNotifyById('${card.id}')`, 'bell-ring', 'Avvisa il cliente', notice ? 'Riavvisa' : 'Avvisa') : ''}
+        ${(card.stage === 'lavorato-da-bollettare' || colli) ? act(`openLabelPrintModal('${card.id}')`, 'printer', 'Etichette colli', 'Etichette') : ''}
+        ${next ? `<button onclick="event.stopPropagation(); moveCardStep('${card.id}', 1)" class="b-next" title="Passa a ${esc(next.label)}"><span>${esc(next.label.split(' / ').pop())}</span><i data-lucide="chevron-right"></i></button>` : ''}
+      </div>
+    </div>`;
+}
+
+function renderLanes(board, cardsOf) {
+  const known = new Set(LANES.flatMap(l => l.stages));
+  const extra = COLUMNS_CONFIG.filter(c => !known.has(c.id)).map(c => c.id);
+  LANES.forEach((lane, li) => {
+    const cols = lane.stages.concat(li === LANES.length - 1 ? extra : []).map(id => COLUMNS_CONFIG.find(c => c.id === id)).filter(Boolean);
+    if (!cols.length) return;
+    const el = document.createElement('section');
+    el.className = 'b-lane' + (lane.wide ? ' wide' : '');
+    el.innerHTML = `<h2>${lane.name}</h2><div class="b-scroll" data-lane="${lane.name}">` + cols.map(col => {
+      const cards = cardsOf(col);
+      let body;
+      if (col.id === 'in-lavorazione') {
+        const groups = new Map();
+        cards.forEach(c => { const m = c.machine || ''; if (!groups.has(m)) groups.set(m, []); groups.get(m).push(c); });
+        body = [...groups.entries()].sort((a, b) => (a[0] ? 0 : 1) - (b[0] ? 0 : 1) || a[0].localeCompare(b[0]))
+          .map(([m, list]) => `<div class="b-machine"><i data-lucide="cpu"></i>${m ? esc(m) : 'Senza macchina'}</div>` + list.map(createRowHTML).join('')).join('');
+      } else body = cards.map(createRowHTML).join('');
+      return `<div class="b-stage ${cards.length ? '' : 'empty'}" style="--stage:${col.hexDefault || '#64748b'}" data-col="${col.id}" ondragover="allowDrop(event)" ondrop="handleDrop(event)">
+        <div class="b-head"><h3>${esc(col.label)}</h3><span>${cards.length}</span></div>
+        <div class="card-dropzone" data-col="${col.id}">${body}</div></div>`;
+    }).join('') + '</div>';
+    board.appendChild(el);
+  });
+}
+
+// Striscia "Da guardare oggi": urgenze di consegna e clienti da sentire
+function urgentCards(maxDays) {
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  return state.cards.filter(c => c && c.deliveryDate && !['bollettato-da-consegnare', 'fatturato', 'archiviato'].includes(c.stage))
+    .map(c => { const d = new Date(c.deliveryDate); d.setHours(0, 0, 0, 0); return { c, diff: Math.round((d - today) / 86400000) }; })
+    .filter(x => !isNaN(x.diff) && x.diff <= maxDays).sort((a, b) => a.diff - b.diff);
+}
+function renderTodayStrip() {
+  const box = document.getElementById('todayStrip');
+  if (!box) return;
+  if (!useLanes()) { box.classList.add('hidden'); box.innerHTML = ''; return; }
+  const chip = (c, text, cls) => `<button class="b-chip ${cls}" onclick="playSound('click'); openDetail('${c.id}')"><b>${esc(c.title || 'Senza titolo')}</b><span>${text}</span></button>`;
+  const urgent = urgentCards(1).map(x => chip(x.c, deliveryInfo(x.c).text, x.diff <= 0 ? 'late' : 'soon'));
+  const call = state.cards.filter(c => c && c.stage === 'prev-inviato' && staleInfo(c) && !lastQuoteReminder(c)).map(c => chip(c, 'preventivo fermo da ' + staleInfo(c) + ' gg', ''))
+    .concat(state.cards.filter(c => c && pickupLateDays(c)).map(c => chip(c, 'non ritirato da ' + pickupLateDays(c) + ' gg', '')));
+  box.innerHTML = (urgent.length ? `<div class="b-group"><h2>Da consegnare</h2>${urgent.join('')}</div>` : '') + (call.length ? `<div class="b-group"><h2>Da sentire</h2>${call.join('')}</div>` : '');
+  box.classList.toggle('hidden', !box.innerHTML);
+}
+
+// Master View: elenco delle urgenze fisso a sinistra, mentre il resto scorre
+let masterUrgentHTML = '';
+function renderMasterUrgent() {
+  const box = document.getElementById('masterUrgent');
+  if (!box) return;
+  const list = isMasterMode ? urgentCards(3) : [];
+  const html = list.length ? `<h2>Prima questi</h2><div class="mu-list">` + list.map(({ c, diff }) => {
+    const col = COLUMNS_CONFIG.find(x => x.id === c.stage) || {};
+    return `<div class="mu ${diff <= 0 ? 'late' : 'soon'}"><b>${deliveryInfo(c).text}</b><h4>${esc(c.title || 'Senza titolo')}</h4><p style="--stage:${col.hexDefault || '#64748b'}">${esc(col.label || '')}</p></div>`;
+  }).join('') + '</div>' : '';
+  if (html !== masterUrgentHTML) { box.innerHTML = html; masterUrgentHTML = html; }
+  box.classList.toggle('hidden', !html);
 }
 
 function createCardHTML(card) {
@@ -3722,7 +3859,8 @@ function moveCardVertical(cardId, direction) {
   const card = state.cards.find(c => c.id === cardId);
   if (!card) return;
   
-  const colCards = state.cards.filter(c => c.stage === card.stage);
+  // in produzione si riordina dentro la stessa macchina, come si vede sulla lavagna
+  const colCards = state.cards.filter(c => c.stage === card.stage && (!useLanes() || card.stage !== 'in-lavorazione' || (c.machine || '') === (card.machine || '')));
   colCards.sort((a, b) => (a.order || 0) - (b.order || 0));
   
   const currentIndex = colCards.findIndex(c => c.id === cardId);
