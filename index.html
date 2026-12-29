@@ -5,20 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
   <title>Workflow SGA</title>
   
-  <!-- Tailwind CSS -->
-  <script src="https://cdn.tailwindcss.com"></script>
-  <!-- Icone Lucide -->
-  <script src="https://unpkg.com/lucide@latest"></script>
-  <!-- PDF.js -->
-  <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+  <!-- Librerie tenute dentro al sito (cartella lib): non dipende da servizi esterni. Vedi README. -->
+  <link rel="stylesheet" href="lib/tailwind.css?v=8">
+  <script src="lib/lucide.min.js?v=8"></script>
+  <script src="lib/pdf.min.js?v=8"></script>
   <script>
-    pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    pdfjsLib.GlobalWorkerOptions.workerSrc = 'lib/pdf.worker.min.js?v=8';
   </script>
-  
-  <!-- Firebase SDK -->
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
-  <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script>
+  <script src="lib/firebase-app-compat.js?v=8"></script>
+  <script src="lib/firebase-auth-compat.js?v=8"></script>
+  <script src="lib/firebase-firestore-compat.js?v=8"></script>
   
   <!-- FOGLIO DI STILE ESTERNO -->
   <link rel="stylesheet" href="style.css">
@@ -251,6 +247,7 @@
         <option value="settimana">Entro questa settimana</option>
         <option value="7giorni">Prossimi 7 giorni</option>
         <option value="senza">Senza data</option>
+        <option value="ritiro">Pronti non ritirati</option>
       </select>
       <button onclick="clearGlobalSearch()" id="btnClearSearch" class="hidden text-slate-400 hover:text-white p-0.5"><i data-lucide="x" class="w-3.5 h-3.5"></i></button>
     </div>

@@ -9,7 +9,7 @@ const firebaseConfig = {
 };
 
 // Numero di versione: lo aumento io a ogni consegna. Si vede in Impostazioni Generali.
-const APP_VERSION = 7;
+const APP_VERSION = 8;
 const APP_VERSION_DATE = "29/12/2026";
 
 // ==========================================
@@ -375,6 +375,7 @@ function localIsoDate(d) {
 function cardMatchesDeadline(c) {
   const mode = globalFilterDeadline;
   if (!mode) return true;
+  if (mode === 'ritiro') return pickupLateDays(c) > 0;
   if (mode === 'senza') return !c.deliveryDate;
   if (!c.deliveryDate) return false;
   if (c.stage === 'bollettato-da-consegnare' || c.stage === 'fatturato') return false;
@@ -396,6 +397,48 @@ function cardMatchesDeadline(c) {
 function handleGlobalDeadlineChange() {
   const el = document.getElementById('globalFilterDeadline');
   globalFilterDeadline = el ? el.value : '';
+  renderBoard();
+}
+
+// ==========================================
+// CLIENTE AVVISATO E RITIRO
+// ==========================================
+const PICKUP_REMIND_DAYS = 5;
+
+// Ultimo avviso "pronto" mandato da quando la commessa e' in "Bollettato da consegnare"
+function lastClientNotice(card) {
+  if (!card || card.stage !== 'bollettato-da-consegnare' || !Array.isArray(card.clientNotices) || !card.clientNotices.length) return null;
+  const last = card.clientNotices[card.clientNotices.length - 1];
+  const entered = (card.history || []).slice().reverse().find(h => h && h.stage === 'bollettato-da-consegnare' && h.timestamp);
+  if (!last || !last.at || (entered && new Date(last.at) < new Date(entered.timestamp))) return null;
+  return last;
+}
+// Giorni passati dall'avviso se il cliente non ha ancora ritirato, altrimenti 0
+function pickupLateDays(card) {
+  const n = lastClientNotice(card);
+  if (!n) return 0;
+  const from = new Date(n.at); from.setHours(0, 0, 0, 0);
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  const days = Math.round((today - from) / 86400000);
+  return days >= PICKUP_REMIND_DAYS ? days : 0;
+}
+function recordClientNotice(card, via) {
+  if (!Array.isArray(card.clientNotices)) card.clientNotices = [];
+  card.clientNotices.push({ at: new Date().toISOString(), via });
+  saveLocal();
+  syncCardToCloud(card);
+}
+function showPickupLate() {
+  resetAllFilters();
+  const d = document.getElementById('globalFilterDeadline');
+  if (d) d.value = 'ritiro';
+  handleGlobalDeadlineChange();
+  const zone = document.querySelector('.card-dropzone[data-col="bollettato-da-consegnare"]');
+  const col = zone && zone.closest('.board-column');
+  if (col) col.scrollIntoView({ inline: 'center', block: 'nearest' });
+}
+function snoozePickupLate() {
+  try { localStorage.setItem('sga_pickup_snooze', localIsoDate(new Date())); } catch (e) {}
   renderBoard();
 }
 
@@ -437,6 +480,19 @@ function updateBoardWarning(renderedCount) {
     html += `<div class="flex items-center justify-between gap-2 bg-amber-950/60 border border-amber-700/60 text-amber-200 text-xs rounded-lg px-3 py-2">
       <span><b>${hidden}</b> ${hidden === 1 ? 'commessa nascosta' : 'commesse nascoste'} dai filtri attivi.</span>
       <button onclick="resetAllFilters()" class="shrink-0 bg-amber-600 hover:bg-amber-500 text-white font-semibold px-2.5 py-1 rounded cursor-pointer">Mostra tutte</button>
+    </div>`;
+  }
+  const late = active.filter(c => pickupLateDays(c) > 0);
+  let snoozed = false;
+  try { snoozed = localStorage.getItem('sga_pickup_snooze') === localIsoDate(new Date()); } catch (e) {}
+  if (late.length && !snoozed && globalFilterDeadline !== 'ritiro') {
+    const names = late.slice(0, 3).map(c => esc(c.title || 'Senza titolo')).join(', ') + (late.length > 3 ? ' e altri ' + (late.length - 3) : '');
+    html += `<div class="flex items-center justify-between gap-2 bg-teal-950/60 border border-teal-700/60 text-teal-200 text-xs rounded-lg px-3 py-2 ${html ? 'mt-2' : ''}">
+      <span><b>${late.length}</b> ${late.length === 1 ? 'lavoro pronto non ancora ritirato' : 'lavori pronti non ancora ritirati'}: ${names}</span>
+      <span class="shrink-0 flex gap-2">
+        <button onclick="showPickupLate()" class="bg-teal-600 hover:bg-teal-500 text-white font-semibold px-2.5 py-1 rounded cursor-pointer">Mostra</button>
+        <button onclick="snoozePickupLate()" class="bg-slate-800 hover:bg-slate-700 text-slate-200 font-semibold px-2.5 py-1 rounded cursor-pointer">Domani</button>
+      </span>
     </div>`;
   }
   if (orphans.length > 0) {
@@ -3646,6 +3702,15 @@ function createCardHTML(card) {
       ${lastRem ? `<span class="px-1.5 py-0.5 rounded border text-[10px] bg-slate-800 text-slate-300 border-slate-700">Sollecitato il ${new Date(lastRem.at).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</span>` : ''}
     </div>` : '';
 
+  const notice = lastClientNotice(card);
+  const lateDays = pickupLateDays(card);
+  const noticeHTML = notice ? `
+    <div class="mt-1">
+      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${lateDays ? 'bg-amber-950 text-amber-300 border-amber-700' : 'bg-teal-950 text-teal-300 border-teal-800'}">
+        <i data-lucide="${lateDays ? 'hourglass' : 'check'}" class="w-3 h-3"></i> Avvisato il ${new Date(notice.at).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}${lateDays ? ' · non ritirato da ' + lateDays + ' gg' : ''}
+      </span>
+    </div>` : '';
+
   const savedPackageCount = getSavedLabelPackageCount(card);
   const printLabelIconHTML = (card.stage === 'lavorato-da-bollettare' || savedPackageCount > 0) ? `
     <span class="ml-2 inline-flex items-center gap-1">
@@ -3670,6 +3735,7 @@ function createCardHTML(card) {
       ${notesBadgeHTML}
       ${staleBadgeHTML}
       ${quoteReminderHTML}
+      ${noticeHTML}
       ${machineBadgeHTML}
       ${deliveryHTML}
       ${thumbnailHTML}
@@ -3846,7 +3912,7 @@ function checkAndTriggerClientNotification(card, mode) {
   document.getElementById('notifyTitle').innerText = quote ? 'Sollecito preventivo' : 'Commessa Pronta!';
   document.getElementById('notifySubtitle').innerText = quote
     ? (lastRem ? 'Già sollecitato il ' + new Date(lastRem.at).toLocaleDateString('it-IT') + '. Vuoi scrivere di nuovo?' : 'Vuoi chiedere al cliente se ha visto il preventivo?')
-    : 'Vuoi avvisare il cliente?';
+    : (lastClientNotice(card) ? 'Già avvisato il ' + new Date(lastClientNotice(card).at).toLocaleDateString('it-IT') + '. Vuoi scrivere di nuovo?' : 'Vuoi avvisare il cliente?');
   document.getElementById('notifyClientName').innerText = card.client || 'N/D';
   document.getElementById('notifyClientRef').innerText = card.referent || 'Nessun referente';
   document.getElementById('notifyClientWa').innerText = card.whatsapp || 'Non disponibile';
@@ -3905,7 +3971,7 @@ function sendWhatsAppNotification() {
   const msg = encodeURIComponent(msgTesto);
   const phone = whatsappNumber(activeNotifyCard.whatsapp);
   window.open(`https://wa.me/${phone}?text=${msg}`, '_blank');
-  if (quote) recordQuoteReminder(activeNotifyCard, 'whatsapp');
+  if (quote) recordQuoteReminder(activeNotifyCard, 'whatsapp'); else recordClientNotice(activeNotifyCard, 'whatsapp');
   closeModal('clientNotifyModal');
 }
 
@@ -3916,7 +3982,7 @@ function sendEmailNotification() {
   const subject = encodeURIComponent(quote ? `Preventivo SGA Studio Grafico Associato${activeNotifyCard.orderRef ? ' - ' + activeNotifyCard.orderRef : ''}` : `Avviso: Ordine pronto per il ritiro - ${activeNotifyCard.title}`);
   const body = encodeURIComponent(msgTesto);
   window.location.href = `mailto:${activeNotifyCard.email}?subject=${subject}&body=${body}`;
-  if (quote) recordQuoteReminder(activeNotifyCard, 'email');
+  if (quote) recordQuoteReminder(activeNotifyCard, 'email'); else recordClientNotice(activeNotifyCard, 'email');
   closeModal('clientNotifyModal');
 }
 
@@ -5362,6 +5428,9 @@ const LABEL_CSS = `
       .compact .notes-box .box-body { padding: 2px 6px; }`;
 
 // packages: array di colli, ognuno un array di { code, desc, qty }
+// Codice QR di https://www.studiograficoassociato.com, tenuto qui per stampare anche senza servizi esterni
+const LABEL_QR = "data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMSAzMSIgc2hhcGUtcmVuZGVyaW5nPSJjcmlzcEVkZ2VzIj48cGF0aCBmaWxsPSIjZmZmZmZmIiBkPSJNMCAwaDMxdjMxSDB6Ii8+PHBhdGggc3Ryb2tlPSIjMDAwMDAwIiBkPSJNMSAxLjVoN20xIDBoMm0yIDBoMm0yIDBoNW0xIDBoN00xIDIuNWgxbTUgMGgxbTEgMGgxbTEgMGgybTEgMGgxbTIgMGgybTIgMGgxbTEgMGgxbTUgMGgxTTEgMy41aDFtMSAwaDNtMSAwaDFtMiAwaDFtMiAwaDVtMSAwaDFtMSAwaDFtMSAwaDFtMSAwaDNtMSAwaDFNMSA0LjVoMW0xIDBoM20xIDBoMW0xIDBoMm0xIDBoMW0xIDBoM20xIDBoMW00IDBoMW0xIDBoM20xIDBoMU0xIDUuNWgxbTEgMGgzbTEgMGgxbTIgMGgxbTIgMGg2bTEgMGgxbTIgMGgxbTEgMGgzbTEgMGgxTTEgNi41aDFtNSAwaDFtNCAwaDFtMSAwaDJtMSAwaDJtMSAwaDJtMSAwaDFtNSAwaDFNMSA3LjVoN20xIDBoMW0xIDBoMW0xIDBoMW0xIDBoMW0xIDBoMW0xIDBoMW0xIDBoMW0xIDBoN005IDguNWgybTEgMGgxbTMgMGg0bTEgMGgxTTEgOS41aDFtMSAwaDJtMSAwaDNtMSAwaDFtMSAwaDNtMSAwaDVtMiAwaDFtMiAwaDFtMSAwaDJNMSAxMC41aDJtMiAwaDFtMiAwaDJtMiAwaDFtMSAwaDFtMyAwaDRtMSAwaDNtMyAwaDFNNCAxMS41aDJtMSAwaDJtMiAwaDJtMSAwaDFtMiAwaDFtMSAwaDFtMSAwaDFtMiAwaDJtMSAwaDJNMSAxMi41aDJtMSAwaDFtNCAwaDNtNCAwaDFtMiAwaDFtMiAwaDFtMSAwaDJtMyAwaDFNMiAxMy41aDFtMyAwaDJtMSAwaDJtNCAwaDFtMiAwaDFtMiAwaDFtNCAwaDJNMSAxNC41aDVtMyAwaDJtMSAwaDJtMSAwaDRtMSAwaDFtMSAwaDNtMiAwaDNNMyAxNS41aDFtMyAwaDJtMSAwaDJtMiAwaDFtMiAwaDFtMiAwaDZtMSAwaDNNNSAxNi41aDFtMiAwaDFtMyAwaDFtMiAwaDNtMiAwaDNtMSAwaDJtMiAwaDFNMiAxNy41aDRtMSAwaDJtMSAwaDFtMSAwaDJtMSAwaDFtMSAwaDFtMSAwaDFtMSAwaDJtMiAwaDJtMSAwaDFNMyAxOC41aDFtNCAwaDFtMSAwaDJtMSAwaDFtMSAwaDJtMiAwaDFtMSAwaDJtMSAwaDFtMSAwaDNNMSAxOS41aDFtMSAwaDNtMSAwaDJtMSAwaDNtMSAwaDZtMSAwaDFtMiAwaDFtMiAwaDFNNCAyMC41aDFtMSAwaDFtMSAwaDJtMSAwaDFtMiAwaDJtMiAwaDNtMSAwaDFtNCAwaDFNMiAyMS41aDFtMSAwaDJtMSAwaDJtMSAwaDJtMSAwaDNtMSAwaDNtMSAwaDdNOSAyMi41aDFtMSAwaDJtNCAwaDFtMyAwaDFtMyAwaDVNMSAyMy41aDdtMSAwaDFtNSAwaDFtMSAwaDFtMiAwaDJtMSAwaDFtMSAwaDJtMSAwaDFNMSAyNC41aDFtNSAwaDFtMSAwaDNtMiAwaDJtMSAwaDFtMSAwaDFtMSAwaDFtMyAwaDJNMSAyNS41aDFtMSAwaDNtMSAwaDFtMyAwaDNtNCAwaDFtMiAwaDVtMSAwaDFNMSAyNi41aDFtMSAwaDNtMSAwaDFtMSAwaDNtNCAwaDJtMiAwaDNtMiAwaDJtMiAwaDFNMSAyNy41aDFtMSAwaDNtMSAwaDFtMSAwaDRtNSAwaDRtMiAwaDFtMiAwaDFtMSAwaDFNMSAyOC41aDFtNSAwaDFtMiAwaDFtNCAwaDFtNSAwaDFtMiAwaDFtMSAwaDFtMSAwaDFNMSAyOS41aDdtMSAwaDFtMSAwaDFtMSAwaDNtMyAwaDNtNCAwaDFtMSAwaDEiLz48L3N2Zz4=";
+
 async function buildLabelsDocument({ title, client, referent, orderRef, notes, packages }) {
   const logoHtml = sharedCompanyLogo ? `<img src="${sharedCompanyLogo}" class="print-logo">` : `<div class="logo-area">SGA</div><div class="logo-sub">STUDIO GRAFICO ASSOCIATO</div>`;
   const ref = String(orderRef || '').trim();
@@ -5373,7 +5442,7 @@ async function buildLabelsDocument({ title, client, referent, orderRef, notes, p
         <div class="top-row">
           <div class="logo-box">${logoHtml}</div>
           <div class="sender-info">${LABEL_SENDER_HTML}</div>
-          <div class="qr-code"><img src="https://api.qrserver.com/v1/create-qr-code/?size=150x150&data=https://www.studiograficoassociato.com" alt="QR Code" style="width: 100%; height: 100%; object-fit: contain;"></div>
+          <div class="qr-code"><img src="${LABEL_QR}" alt="QR Code" style="width: 100%; height: 100%; object-fit: contain;"></div>
         </div>
         <div class="middle-row">
           <div class="box dest-box">
