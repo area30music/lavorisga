@@ -1,6 +1,6 @@
 /* Tema SGA: nero, bianco e giallo dello studio. I colori delle fasi servono solo a riconoscere le colonne. */
 @font-face { font-family: 'Archivo'; src: url('lib/archivo.woff2') format('woff2'); font-weight: 100 900; font-stretch: 62% 125%; font-display: swap; }
-body, button, input, select, textarea { font-family: 'Archivo', system-ui, sans-serif; }
+body, body.font-sans, button, input, select, textarea { font-family: 'Archivo', system-ui, sans-serif; }
 .font-mono { font-family: 'Archivo', system-ui, sans-serif !important; font-variant-numeric: tabular-nums; }
 
 /* scritte nere sul giallo */
