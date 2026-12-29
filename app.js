@@ -3609,13 +3609,11 @@ function renderBoard() {
     colCards.sort((a,b) => (a.order || 0) - (b.order || 0));
     
     const colEl = document.createElement('div');
-    colEl.className = `board-column flex flex-col h-full bg-slate-900/60 rounded-xl border border-slate-800 shrink-0 overflow-hidden`;
+    colEl.className = `board-column k-col flex flex-col h-full shrink-0 overflow-hidden ${colCards.length ? '' : 'empty'}`;
+    colEl.style.setProperty('--stage', col.hexDefault || '#64748b');
     
     colEl.innerHTML = `
-      <div class="p-3 border-b border-slate-800 ${col.color} ${col.border} flex justify-between items-center bg-opacity-30">
-        <h3 class="font-bold uppercase tracking-wide truncate max-w-[80%]">${col.label}</h3>
-        <span class="font-semibold bg-slate-950/60 px-2 py-0.5 rounded-full shadow-inner">${colCards.length}</span>
-      </div>
+      <div class="k-head"><h3>${esc(col.label)}</h3><span>${colCards.length}</span></div>
       <div class="flex-1 overflow-y-auto p-2 space-y-2 card-dropzone" data-col="${col.id}" ondragover="allowDrop(event)" ondrop="handleDrop(event)">
         ${colCards.map(card => createCardHTML(card)).join('')}
       </div>`;
@@ -3645,156 +3643,75 @@ function getSavedLabelPackageCount(card) {
   return new Set(packageNumbers).size;
 }
 
+// Quanto manca alla consegna, detto a parole
+function deliveryInfo(card) {
+  if (!card.deliveryDate) return null;
+  const d = new Date(card.deliveryDate); d.setHours(0, 0, 0, 0);
+  if (isNaN(d.getTime())) return null;
+  const t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((d - t) / 86400000);
+  const date = d.toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+  if (['bollettato-da-consegnare', 'fatturato', 'archiviato'].includes(card.stage)) return { cls: 'ok', date, text: '' };
+  if (diff < 0) return { cls: 'late', date, text: 'in ritardo di ' + (-diff) + (diff === -1 ? ' giorno' : ' giorni') };
+  if (diff === 0) return { cls: 'late', date, text: 'oggi' };
+  if (diff === 1) return { cls: 'soon', date, text: 'domani' };
+  return { cls: diff <= 7 ? 'soon' : 'ok', date, text: 'tra ' + diff + ' giorni' };
+}
+
 function createCardHTML(card) {
   if (!card) return '';
-  const badgeStyle = getJobTypeClass(card.jobType);
-  let isUrgent = false;
-  
-  if (card.deliveryDate && card.stage !== 'bollettato-da-consegnare' && card.stage !== 'fatturato' && card.stage !== 'archiviato') {
-    const delivery = new Date(card.deliveryDate);
-    delivery.setHours(0,0,0,0);
-    const today = new Date();
-    today.setHours(0,0,0,0);
-    if (Math.ceil((delivery - today) / (1000 * 60 * 60 * 24)) <= 7) isUrgent = true;
-  }
-  
-  let customCardStyle = '', customTextStyle = '', customSubTextStyle = 'text-slate-400', baseCardClass = 'bg-slate-900 border border-slate-800';
-  
-  if (card.customColor && card.customColor !== '') {
-    const contrastColor = getContrastTextColor(card.customColor);
-    customCardStyle = `background-color: ${card.customColor}; border-color: ${card.customColor};`;
-    customTextStyle = `color: ${contrastColor};`;
-    baseCardClass = 'border shadow-md';
-    customSubTextStyle = contrastColor === '#0f172a' ? 'text-slate-800 font-semibold' : 'text-slate-200';
-  }
-  
-  const deliveryHTML = card.deliveryDate ? `
-    <div class="flex items-center gap-1.5 mt-1 mb-1 font-bold ${isUrgent && !card.customColor ? 'text-red-400 bg-red-950/40 border border-red-900/60 animate-pulse' : ''} px-2 py-1 rounded w-fit text-xs" style="${card.customColor ? `background: rgba(0,0,0,0.15); ${customTextStyle}` : ''}">
-      <i data-lucide="calendar" class="w-3.5 h-3.5"></i> Consegna: ${new Date(card.deliveryDate).toLocaleDateString('it-IT')}
-    </div>` : '';
-    
-  const machineBadgeHTML = card.machine ? `
-    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded text-[10px] font-mono bg-cyan-950 text-cyan-300 border border-cyan-800 mt-1">
-      <i data-lucide="cpu" class="w-3 h-3"></i> ${esc(card.machine)}
-    </span>` : '';
-    
-  const thumbnailHTML = card.photos && card.photos.length > 0 ? `
-    <div class="mt-2 flex gap-1 overflow-hidden h-14">
-      ${card.photos.map(p => `
-        <div class="w-14 h-14 shrink-0 overflow-hidden rounded border border-slate-700 bg-slate-900 flex items-center justify-center">
-          <img src="${p.image}" style="transform: rotate(${p.rotation || 0}deg);" class="min-w-full min-h-full object-cover bg-white">
-        </div>`).join('')}
-    </div>` : '';
-  
-  const referentHTML = card.referent ? `
-    <div class="truncate text-xs flex items-center gap-1.5 ${customSubTextStyle}">
-      <i data-lucide="user" class="w-3.5 h-3.5 shrink-0"></i> 
-      <span class="text-indigo-300 font-semibold">${esc(card.referent)}</span>
-    </div>` : '';
-    
-  const orderRefHTML = card.orderRef ? `
-    <div class="mt-1">
-      <span class="px-1.5 py-0.5 rounded bg-slate-800 border border-slate-700 text-[10px] font-mono text-slate-300">Rif: ${esc(card.orderRef)}</span>
-    </div>` : '';
-  
-  const checklistTotal = Array.isArray(card.checklist) ? card.checklist.length : 0;
-  const checklistDone = checklistTotal ? card.checklist.filter(i => i.done).length : 0;
-  const checklistBadgeHTML = checklistTotal ? `
-    <div class="mt-1">
-      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] font-mono ${checklistDone === checklistTotal ? 'bg-emerald-950 text-emerald-300 border-emerald-700' : 'bg-slate-800 text-slate-300 border-slate-700'}">
-        <i data-lucide="check-square" class="w-3 h-3"></i> ${checklistDone}/${checklistTotal}
-      </span>
-    </div>` : '';
+  const custom = card.customColor ? card.customColor : '';
+  const ink = custom ? getContrastTextColor(custom) : '';
+  const style = custom ? `--card:${custom};--ink:${ink};--soft:${ink};--line:${ink === '#0f172a' ? 'rgba(0,0,0,.2)' : 'rgba(255,255,255,.28)'}` : '';
+  const itDay = x => new Date(x).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' });
+  const tag = (icon, text, cls) => `<span class="k-tag ${cls || ''}"><i data-lucide="${icon}"></i>${text}</span>`;
 
-  const notesBadgeHTML = (card.jobNotes && String(card.jobNotes).trim()) ? `
-    <div class="mt-1">
-      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] bg-amber-950 text-amber-300 border-amber-800">
-        <i data-lucide="sticky-note" class="w-3 h-3"></i> Note
-      </span>
-    </div>` : '';
-
-  const staleDays = staleInfo(card);
-  const staleBadgeHTML = staleDays ? `
-    <div class="mt-1">
-      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] bg-yellow-950 text-yellow-300 border-yellow-700" title="Nessun movimento da ${staleDays} giorni">
-        <i data-lucide="hourglass" class="w-3 h-3"></i> Ferma da ${staleDays} gg
-      </span>
-    </div>` : '';
-
-  const uploadingBadgeHTML = isCardUploading(card) ? `
-    <div class="mt-1">
-      <span class="inline-flex items-center gap-1.5 px-1.5 py-0.5 rounded border border-indigo-500/40 bg-indigo-950/60 text-indigo-300 text-[10px] font-semibold">
-        <span class="inline-block w-3 h-3 rounded-full border-2 border-indigo-300 border-t-transparent animate-spin"></span> Caricamento allegato...
-      </span>
-    </div>` : '';
-
-  const cardIdShort = card.id ? card.id.slice(-4).toUpperCase() : '0000';
-  
-  const notifyIconHTML = (card.stage === 'bollettato-da-consegnare' && (card.email || card.whatsapp)) ? `
-    <button onclick="event.stopPropagation(); triggerNotifyById('${card.id}')" class="ml-2 p-1 bg-emerald-500/20 hover:bg-emerald-500/50 text-emerald-400 rounded cursor-pointer transition-colors" title="Invia Notifica Pronto Ritiro">
-      <i data-lucide="mail" class="w-3.5 h-3.5"></i>
-    </button>` : '';
-    
-  const lastRem = lastQuoteReminder(card);
-  const quoteReminderHTML = (card.stage === 'prev-inviato' && (card.email || card.whatsapp)) ? `
-    <div class="mt-1 flex items-center gap-1.5 flex-wrap">
-      <button onclick="event.stopPropagation(); triggerQuoteReminder('${card.id}')" class="hide-in-master inline-flex items-center gap-1 px-2 py-1 rounded border text-[11px] font-semibold bg-emerald-950 hover:bg-emerald-900 text-emerald-300 border-emerald-700 cursor-pointer transition-colors" title="Prepara un messaggio per chiedere se ha visto il preventivo">
-        <i data-lucide="message-circle" class="w-3 h-3"></i> Sollecita
-      </button>
-      ${lastRem ? `<span class="px-1.5 py-0.5 rounded border text-[10px] bg-slate-800 text-slate-300 border-slate-700">Sollecitato il ${new Date(lastRem.at).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}</span>` : ''}
-    </div>` : '';
-
+  const del = deliveryInfo(card);
+  const total = Array.isArray(card.checklist) ? card.checklist.length : 0;
+  const done = total ? card.checklist.filter(i => i.done).length : 0;
+  const stale = staleInfo(card);
   const notice = lastClientNotice(card);
   const lateDays = pickupLateDays(card);
-  const noticeHTML = notice ? `
-    <div class="mt-1">
-      <span class="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${lateDays ? 'bg-amber-950 text-amber-300 border-amber-700' : 'bg-teal-950 text-teal-300 border-teal-800'}">
-        <i data-lucide="${lateDays ? 'hourglass' : 'check'}" class="w-3 h-3"></i> Avvisato il ${new Date(notice.at).toLocaleDateString('it-IT', { day: 'numeric', month: 'short' })}${lateDays ? ' · non ritirato da ' + lateDays + ' gg' : ''}
-      </span>
-    </div>` : '';
+  const lastRem = lastQuoteReminder(card);
+  const colli = getSavedLabelPackageCount(card);
+  const contact = card.email || card.whatsapp;
 
-  const savedPackageCount = getSavedLabelPackageCount(card);
-  const printLabelIconHTML = (card.stage === 'lavorato-da-bollettare' || savedPackageCount > 0) ? `
-    <span class="ml-2 inline-flex items-center gap-1">
-      <button onclick="event.stopPropagation(); openLabelPrintModal('${card.id}')" class="p-1 bg-blue-500/20 hover:bg-blue-500/50 text-blue-400 rounded cursor-pointer transition-colors" title="${savedPackageCount > 0 ? 'Ristampa o modifica etichette colli' : 'Stampa etichette colli'}">
-        <i data-lucide="printer" class="w-3.5 h-3.5"></i>
-      </button>
-      ${savedPackageCount > 0 ? `<span class="px-1.5 py-0.5 rounded bg-blue-950/70 border border-blue-500/40 text-blue-300 text-[10px] font-semibold">${savedPackageCount} ${savedPackageCount === 1 ? 'collo' : 'colli'}</span>` : ''}
-    </span>` : '';
+  const tags = [
+    card.machine ? tag('cpu', esc(card.machine)) : '',
+    total ? tag('check-square', done + '/' + total, done === total ? 'good' : '') : '',
+    (card.jobNotes && String(card.jobNotes).trim()) ? tag('sticky-note', 'Note') : '',
+    colli ? tag('printer', colli + (colli === 1 ? ' collo' : ' colli')) : '',
+    stale ? tag('hourglass', 'Ferma da ' + stale + ' gg', 'warn') : '',
+    (card.stage === 'prev-inviato' && lastRem) ? tag('message-circle', 'Sollecitato il ' + itDay(lastRem.at)) : '',
+    notice ? tag(lateDays ? 'hourglass' : 'check', 'Avvisato il ' + itDay(notice.at) + (lateDays ? ', non ritirato da ' + lateDays + ' gg' : ''), lateDays ? 'warn' : 'good') : '',
+    isCardUploading(card) ? '<span class="k-tag"><span class="k-spin"></span>Carico allegati</span>' : ''
+  ].join('');
+
+  const act = (fn, icon, title, text) => `<button onclick="event.stopPropagation(); ${fn}" class="k-act ${text ? 'wide' : ''}" title="${title}"><i data-lucide="${icon}"></i>${text || ''}</button>`;
+  const actions = [
+    (card.stage === 'prev-inviato' && contact) ? act(`triggerQuoteReminder('${card.id}')`, 'message-circle', 'Chiedi al cliente se ha visto il preventivo', 'Sollecita') : '',
+    (card.stage === 'bollettato-da-consegnare' && contact) ? act(`triggerNotifyById('${card.id}')`, 'bell-ring', 'Avvisa il cliente che e\' pronto', notice ? 'Riavvisa' : 'Avvisa') : '',
+    (card.stage === 'lavorato-da-bollettare' || colli) ? act(`openLabelPrintModal('${card.id}')`, 'printer', 'Etichette colli', 'Etichette') : ''
+  ].join('');
+
+  const photos = card.photos && card.photos.length ? `
+    <div class="k-photos">${card.photos.slice(0, 4).map((p, i) => `<div><img src="${p.image}" loading="lazy" style="transform: rotate(${p.rotation || 0}deg);">${i === 3 && card.photos.length > 4 ? `<b>+${card.photos.length - 4}</b>` : ''}</div>`).join('')}</div>` : '';
 
   return `
-    <div draggable="true" ondragstart="handleDragStart(event)" id="card-${card.id}" data-id="${card.id}" onclick="${isMasterMode ? '' : `playSound('click'); openDetail('${card.id}')`}" style="${customCardStyle}" class="${baseCardClass} hover:border-indigo-500/50 p-3.5 rounded-lg shadow-md cursor-pointer transition-all active:scale-95 space-y-2 group relative ${isUrgent ? 'card-urgent' : ''}">
-      <div class="flex justify-between items-start gap-1">
-        <span class="px-2 py-0.5 rounded font-medium text-[11px] ${badgeStyle}">${esc(card.jobType || 'Generico')}</span>
-        <span class="text-xs" style="${card.customColor ? customTextStyle : 'color: #64748b;'}">${card.createdAt ? new Date(card.createdAt).toLocaleDateString('it-IT', {day: 'numeric', month: 'short'}) : ''}</span>
-      </div>
-      <h4 class="font-bold text-sm leading-snug truncate transition-colors" style="${card.customColor ? customTextStyle : 'color: #f8fafc;'}">${esc(card.title || 'Senza Titolo')}</h4>
-      
-      ${referentHTML}
-      ${orderRefHTML}
-      ${uploadingBadgeHTML}
-      ${checklistBadgeHTML}
-      ${notesBadgeHTML}
-      ${staleBadgeHTML}
-      ${quoteReminderHTML}
-      ${noticeHTML}
-      ${machineBadgeHTML}
-      ${deliveryHTML}
-      ${thumbnailHTML}
-      
-      <div class="pt-2 border-t flex justify-between items-center text-xs" style="${card.customColor ? 'border-color: rgba(0,0,0,0.15);' : 'border-color: #1e293b;'}" onclick="event.stopPropagation()">
-        <div class="flex items-center gap-1">
-          <span class="font-mono text-[11px]" style="${card.customColor ? customTextStyle : 'color: #475569;'}">#${cardIdShort}</span>
-          ${notifyIconHTML}
-          ${printLabelIconHTML}
-          <div class="hide-in-master flex items-center bg-black/20 rounded ml-2">
-            <button onclick="moveCardVertical('${card.id}', -1)" class="p-0.5 hover:bg-black/30 rounded px-1.5 cursor-pointer" title="Sposta su" style="${card.customColor ? customTextStyle : 'color: #cbd5e1;'}">▲</button>
-            <button onclick="moveCardVertical('${card.id}', 1)" class="p-0.5 hover:bg-black/30 rounded px-1.5 cursor-pointer" title="Sposta giù" style="${card.customColor ? customTextStyle : 'color: #cbd5e1;'}">▼</button>
-          </div>
-        </div>
-        <div class="flex gap-1.5 hide-in-master">
-          <button onclick="moveCardStep('${card.id}', -1)" class="p-1 rounded bg-slate-900 hover:bg-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer" title="Indietro"><i data-lucide="chevron-left" class="w-4 h-4"></i></button>
-          <button onclick="moveCardStep('${card.id}', 1)" class="p-1 rounded bg-slate-900 hover:bg-slate-700 text-slate-400 hover:text-slate-200 transition-colors cursor-pointer" title="Avanti"><i data-lucide="chevron-right" class="w-4 h-4"></i></button>
+    <div draggable="true" ondragstart="handleDragStart(event)" id="card-${card.id}" data-id="${card.id}" onclick="${isMasterMode ? '' : `playSound('click'); openDetail('${card.id}')`}" style="${style}" class="k-card ${custom ? 'custom' : ''} ${del ? 'is-' + del.cls : ''}">
+      <div class="k-top"><span>${esc(card.jobType || 'Generico')}</span><span class="k-ref">${card.orderRef ? esc(card.orderRef) : '#' + (card.id ? card.id.slice(-4).toUpperCase() : '0000')}</span></div>
+      <h4 class="k-title">${esc(card.title || 'Senza titolo')}</h4>
+      ${card.referent ? `<div class="k-who">${esc(card.referent)}</div>` : ''}
+      ${del ? `<div class="k-date ${del.cls}"><i data-lucide="calendar"></i><b>${del.date}</b>${del.text ? `<span>${del.text}</span>` : ''}</div>` : ''}
+      ${tags ? `<div class="k-tags">${tags}</div>` : ''}
+      ${photos}
+      <div class="k-foot hide-in-master" onclick="event.stopPropagation()">
+        <div>${actions}</div>
+        <div>
+          <button onclick="moveCardVertical('${card.id}', -1)" class="k-act" title="Sposta su"><i data-lucide="chevron-up"></i></button>
+          <button onclick="moveCardVertical('${card.id}', 1)" class="k-act" title="Sposta giù"><i data-lucide="chevron-down"></i></button>
+          <button onclick="moveCardStep('${card.id}', -1)" class="k-act step" title="Fase precedente"><i data-lucide="chevron-left"></i></button>
+          <button onclick="moveCardStep('${card.id}', 1)" class="k-act step" title="Fase successiva"><i data-lucide="chevron-right"></i></button>
         </div>
       </div>
     </div>`;
